@@ -21,6 +21,8 @@
  */
 
 const http = require('http');
+const fs = require('fs');
+const nodePath = require('path');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
@@ -879,6 +881,7 @@ const PAGE = `<!DOCTYPE html>
   }
 
   function handle(msg) {
+    if (window.WTX && window.WTX.onMessage) { try { window.WTX.onMessage(msg); } catch (e) {} }
     // Learn the partner's real name from whichever message tells us first,
     // so "Partner" only ever shows before we actually know who they are.
     if (msg.fromName && msg.fromName !== state.peerName) {
@@ -1015,7 +1018,7 @@ const PAGE = `<!DOCTYPE html>
     play: function () { return video.play(); },
     pause: function () { video.pause(); },
     getDuration: function () { return video.duration; },
-    setRate: function (r) { video.playbackRate = r; }
+    setRate: function (r) { video.playbackRate = r * ((window.WTX && window.WTX.baseRate) ? window.WTX.baseRate() : 1); }
   };
   var youtubeMedia = {
     kind: 'youtube',
@@ -1044,7 +1047,21 @@ const PAGE = `<!DOCTYPE html>
 
   video.addEventListener('play', function () { if (!state.applyingRemote && media.kind === 'video') sendControl('play'); });
   video.addEventListener('pause', function () { if (!state.applyingRemote && media.kind === 'video') sendControl('pause'); });
-  video.addEventListener('seeked', function () { if (!state.applyingRemote && media.kind === 'video') sendControl('seek'); });
+  video.addEventListener('seeked', function () {
+    // The seek our partner asked for has landed: never echo it back (a slow seek can outlast the
+    // 260ms guard above, and echoing it used to undo a quick second seek, e.g. two arrow presses).
+    if (state.remoteSeekUntil && Date.now() < state.remoteSeekUntil && Math.abs(video.currentTime - state.remoteSeekTo) < 0.75) {
+      state.remoteSeekUntil = 0;
+      return;
+    }
+    if (!state.applyingRemote && media.kind === 'video') sendControl('seek');
+  });
+
+  // Jump to where our partner said, remembering that the resulting 'seeked' is theirs, not ours.
+  function remoteSetTime(t) {
+    if (media.kind === 'video') { state.remoteSeekUntil = Date.now() + 2500; state.remoteSeekTo = t; }
+    media.setTime(t);
+  }
 
   function sendControl(kind) {
     send({ type: 'control', kind: kind, mediaTime: media.getTime(), at: syncedNow() });
@@ -1060,14 +1077,14 @@ const PAGE = `<!DOCTYPE html>
     var delay = Math.max(0, (syncedNow() - msg.at) / 1000);
     withRemote(function () {
       if (msg.kind === 'play') {
-        media.setTime(msg.mediaTime + delay);
+        remoteSetTime(msg.mediaTime + delay);
         var p = media.play();
         if (p && p.catch) { p.catch(function () { showTap(true); }); }
       } else if (msg.kind === 'pause') {
-        media.setTime(msg.mediaTime);
+        remoteSetTime(msg.mediaTime);
         media.pause();
       } else if (msg.kind === 'seek') {
-        media.setTime(msg.mediaTime + (media.isPaused() ? 0 : delay));
+        remoteSetTime(msg.mediaTime + (media.isPaused() ? 0 : delay));
       }
     });
   }
@@ -1092,7 +1109,7 @@ const PAGE = `<!DOCTYPE html>
       return;
     }
     if (mag > 1.5) {
-      withRemote(function () { media.setTime(target); });
+      withRemote(function () { remoteSetTime(target); });
       media.setRate(1);
     } else if (mag > 0.15) {
       // ease back into sync instead of a visible jump
@@ -1806,6 +1823,19 @@ const PAGE = `<!DOCTYPE html>
   })();
 
   // ===================================================================
+  //  BRIDGE for extras.js (subtitles, controls, speed, resume...). Read-only
+  //  access to the player plus send(); extras only add new message types.
+  // ===================================================================
+  window.WT = {
+    media: function () { return media; },
+    video: video,
+    send: send,
+    state: state,
+    stage: stageEl,
+    sendControl: sendControl
+  };
+
+  // ===================================================================
   //  AMBIENT DIMMING (theater-style — fades the chrome, not the movie, when idle)
   // ===================================================================
   var idleTimer = null;
@@ -1821,6 +1851,7 @@ const PAGE = `<!DOCTYPE html>
 
 })();
 </script>
+<script src="/extras.js" defer></script>
 </body>
 </html>`;
 
@@ -1832,6 +1863,13 @@ const server = http.createServer((req, res) => {
   if (path === '/' || path === '/index.html') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(PAGE);
+  } else if (path === '/extras.js') {
+    // Movie-night extras (subtitles, Netflix-style controls, shared speed, resume...).
+    fs.readFile(nodePath.join(__dirname, 'extras.js'), (err, data) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.end(data);
+    });
   } else if (path === '/health') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('ok');
