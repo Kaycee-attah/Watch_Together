@@ -1858,6 +1858,109 @@ const PAGE = `<!DOCTYPE html>
 // ---------------------------------------------------------------------------
 // Server: serves the page, relays signalling + control messages per room.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Subtitle pass-through (used by extras.js "auto subtitles").
+// ---------------------------------------------------------------------------
+const https = require('https');
+const zlib = require('zlib');
+const OS_API = process.env.WX_OS_API || 'https://api.opensubtitles.com/api/v1';
+const OS_UA = 'WatchTogether v1.0';
+const osLogins = new Map(); // sha256(key|user|pass) -> { token, base, at } (memory only, 12 h)
+
+function httpReq(method, url, headers, body, hops) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const mod = u.protocol === 'http:' ? require('http') : https;
+    const r = mod.request(u, { method, headers, timeout: 20000 }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && (hops || 0) < 4) {
+        res.resume();
+        resolve(httpReq(method === 'POST' && res.statusCode !== 307 && res.statusCode !== 308 ? 'GET' : method,
+          new URL(res.headers.location, url).toString(), headers, body, (hops || 0) + 1));
+        return;
+      }
+      const chunks = []; let size = 0;
+      res.on('data', (c) => { size += c.length; if (size > 8 * 1024 * 1024) { r.destroy(); reject(new Error('too big')); } else { chunks.push(c); } });
+      res.on('end', () => {
+        let buf = Buffer.concat(chunks);
+        try { if (/gzip/.test(res.headers['content-encoding'] || '')) { buf = zlib.gunzipSync(buf); } } catch (e) {}
+        resolve({ status: res.statusCode, buf });
+      });
+      res.on('error', reject);
+    });
+    r.on('timeout', () => r.destroy(new Error('timeout')));
+    r.on('error', reject);
+    if (body) { r.write(body); }
+    r.end();
+  });
+}
+
+function jsonOut(status, obj, extra) {
+  return { status, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, extra || {}), body: JSON.stringify(obj) };
+}
+
+async function subsProxy(path, q, h) {
+  const key = String(h['x-os-key'] || '').trim();
+  if (!key || key.length > 200) { return jsonOut(400, { error: 'Add your OpenSubtitles API key in 🎬 Movie → Auto subtitles.' }); }
+  const base = { 'Api-Key': key, 'User-Agent': OS_UA, Accept: 'application/json' };
+  if (path === '/wx/subs/search') {
+    // OpenSubtitles wants the parameters in alphabetical order with lowercase values.
+    const p = {};
+    ['episode_number', 'languages', 'moviehash', 'query', 'season_number', 'year'].forEach((k) => {
+      const v = String(q.get(k) || '').trim().toLowerCase();
+      if (v && v.length < 200) { p[k] = v; }
+    });
+    const qs = Object.keys(p).sort().map((k) => k + '=' + encodeURIComponent(p[k]).replace(/%20/g, '+')).join('&');
+    const r = await httpReq('GET', OS_API + '/subtitles?' + qs, base);
+    if (r.status === 401 || r.status === 403) { return jsonOut(401, { error: 'OpenSubtitles rejected the API key.' }); }
+    if (r.status === 429) { return jsonOut(429, { error: 'OpenSubtitles is busy. Trying again shortly.' }); }
+    if (r.status < 200 || r.status > 299) { return jsonOut(502, { error: 'OpenSubtitles search failed (' + r.status + ').' }); }
+    let data = [];
+    try { data = JSON.parse(r.buf.toString('utf8')).data || []; } catch (e) {}
+    const results = [];
+    data.forEach((d) => {
+      const a = d && d.attributes; const f = a && a.files && a.files[0];
+      if (!f || !f.file_id) { return; }
+      results.push({
+        id: f.file_id, release: a.release || f.file_name || '', file: f.file_name || '',
+        hash: !!a.moviehash_match, downloads: a.download_count || 0, hi: !!a.hearing_impaired,
+        machine: !!(a.machine_translated || a.ai_translated), fps: a.fps || 0,
+        season: (a.feature_details && a.feature_details.season_number) || null,
+        episode: (a.feature_details && a.feature_details.episode_number) || null,
+      });
+    });
+    return jsonOut(200, { results });
+  }
+  // /wx/subs/get?id=…  → the subtitle file itself
+  const id = parseInt(q.get('id'), 10);
+  if (!(id > 0)) { return jsonOut(400, { error: 'Bad subtitle id.' }); }
+  const user = String(h['x-os-user'] || ''); const pass = String(h['x-os-pass'] || '');
+  let login = null;
+  if (user && pass) {
+    const lk = require('crypto').createHash('sha256').update(key + '|' + user + '|' + pass).digest('hex');
+    login = osLogins.get(lk);
+    if (!login || Date.now() - login.at > 12 * 3600 * 1000) {
+      login = null;
+      const lr = await httpReq('POST', OS_API + '/login', Object.assign({ 'Content-Type': 'application/json' }, base), JSON.stringify({ username: user, password: pass }));
+      try { const j = JSON.parse(lr.buf.toString('utf8')); if (j.token) { login = { token: j.token, base: j.base_url || null, at: Date.now() }; osLogins.set(lk, login); } } catch (e) {}
+    }
+  }
+  const api = login && login.base && !process.env.WX_OS_API ? 'https://' + login.base + '/api/v1' : OS_API;
+  const dh = Object.assign({ 'Content-Type': 'application/json' }, base, login ? { Authorization: 'Bearer ' + login.token } : {});
+  const dr = await httpReq('POST', api + '/download', dh, JSON.stringify({ file_id: id }));
+  let j = {};
+  try { j = JSON.parse(dr.buf.toString('utf8')); } catch (e) {}
+  if (dr.status === 406 || dr.status === 429) { return jsonOut(429, { error: j.message || 'Today\'s OpenSubtitles download limit is used up. Add your OpenSubtitles username and password for more.' }); }
+  if (dr.status === 401 || dr.status === 403) { return jsonOut(401, { error: 'OpenSubtitles rejected the key or login.' }); }
+  if (dr.status < 200 || dr.status > 299 || !j.link) { return jsonOut(502, { error: 'OpenSubtitles download failed (' + dr.status + ').' }); }
+  const fr = await httpReq('GET', j.link, { 'User-Agent': OS_UA });
+  if (fr.status < 200 || fr.status > 299 || !fr.buf.length) { return jsonOut(502, { error: 'Couldn\'t fetch that subtitle file.' }); }
+  return {
+    status: 200,
+    headers: { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Sub-Name': encodeURIComponent(j.file_name || 'subtitles.srt'), 'X-Remaining': String(j.remaining == null ? '' : j.remaining) },
+    body: fr.buf,
+  };
+}
+
 const server = http.createServer((req, res) => {
   const path = (req.url || '/').split('?')[0];
   if (path === '/' || path === '/index.html') {
@@ -1870,6 +1973,13 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
       res.end(data);
     });
+  } else if (path === '/wx/subs/search' || path === '/wx/subs/get') {
+    // Subtitle look-up for extras.js. OpenSubtitles blocks browsers (CORS), so the
+    // page asks us and we pass the request on. The key comes from the visitor's own
+    // browser on every request; nothing is stored or logged here.
+    subsProxy(path, new URL(req.url, 'http://x').searchParams, req.headers)
+      .then((r) => { res.writeHead(r.status, r.headers); res.end(r.body); })
+      .catch(() => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Couldn\'t reach OpenSubtitles. Try again in a moment.' })); });
   } else if (path === '/health') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('ok');

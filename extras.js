@@ -90,6 +90,15 @@
     '.wx-pill{border:1px solid var(--line);background:var(--panel-2);color:var(--ink);border-radius:100px;padding:8px 12px;font-size:13px;cursor:pointer;}' +
     '.wx-pill.wx-sel{background:linear-gradient(180deg,var(--lamp-soft),var(--lamp));color:#2a1a06;border-color:transparent;font-weight:600;}' +
     '.wx-pill[disabled]{opacity:.4;cursor:default;}' +
+    '.wx-banner{position:absolute;top:14px;left:50%;transform:translate(-50%,-8px);z-index:40;display:flex;align-items:center;gap:10px;max-width:calc(100% - 28px);padding:10px 12px 10px 14px;border-radius:14px;background:rgba(150,28,28,.92);color:#fff;font-size:15px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;}' +
+    '.wx-banner.wx-on{opacity:1;pointer-events:auto;transform:translate(-50%,0);}' +
+    '.wx-banner.wx-ok{background:rgba(30,120,60,.92);}' +
+    '.wx-banner button{border:0;border-radius:100px;padding:6px 12px;font:inherit;font-size:13px;background:#fff;color:#7a1414;cursor:pointer;}' +
+    '.wx-banner button.wx-ghost{background:transparent;color:#fff;padding:6px 8px;}' +
+    '.wx-bdot{width:10px;height:10px;border-radius:50%;background:#ffd24a;flex:none;animation:wxpulse 1s infinite;}' +
+    '.wx-banner.wx-ok .wx-bdot{background:#9dffb0;animation:none;}' +
+    '@keyframes wxpulse{50%{opacity:.25;}}' +
+    '.wx-input{flex:1 1 160px;min-width:0;border:1px solid var(--line);background:var(--panel-2);color:var(--ink);border-radius:10px;padding:8px 10px;font-size:16px;}' +
     '.wx-note{color:var(--muted);font-size:12px;line-height:1.5;margin:6px 0 0;}' +
     '.wx-offset{font-family:var(--serif);font-size:20px;color:var(--lamp-soft);min-width:70px;}' +
     '.wx-file{display:inline-block;}' +
@@ -405,6 +414,7 @@
     if (!f) { return; }
     fileKey = f.name + '|' + f.size;
     resumeShownFor = null;
+    curFile = f; autoRun++; stopSync(); autoStatus = '';
     // Same movie as last time: its subtitles and timing come back (and go to your partner).
     var saved = load('wx_sub_' + fileKey, null);
     cues = []; subName = null; shown = undefined; offsetMs = load('wx_off_' + fileKey, 0);
@@ -413,23 +423,115 @@
     } else if (pendingPartnerSubs) {
       var ps = pendingPartnerSubs; pendingPartnerSubs = null;
       setTimeout(function () { offsetMs = ps.offset || 0; setSubs(ps.text, ps.name, true); }, 300);
+    } else if (autoOn && os.key) {
+      // Nothing yet: quietly look online once the movie is up (unless your partner shares some first).
+      var key = fileKey;
+      setTimeout(function () { if (key === fileKey && !cues.length && !pendingPartnerSubs) { autoFind(f, false); } }, 3500);
     }
     rebuildNativeTrack(); updatePanel();
     video.addEventListener('loadedmetadata', function once() { video.removeEventListener('loadedmetadata', once); offerResume(); });
   }
   ['file', 'file2'].forEach(function (id) { var i = $(id); if (i) { i.addEventListener('change', onFile); } });
 
+  // ---------------------------------------------------------------- connection alert (works in fullscreen)
+  // Both of you send a tiny "still here" every 2 s. If your partner's stop arriving (their wifi
+  // dropped, laptop slept) or your own connection is down, a banner shows on the movie itself,
+  // so nobody keeps watching alone without noticing. The server takes up to ~30 s to notice a
+  // dead connection; this notices within ~6 s.
+  var conn = { lastAlive: 0, armed: false, droppedAt: null, droppedPos: null, mine: false, mineSince: 0, left: false };
+  var banner = el('div', 'wx-banner');
+  var bText = el('span', 'wx-btext');
+  var bPause = el('button', null, 'Pause'); bPause.type = 'button';
+  var bClose = el('button', 'wx-ghost', '✕'); bClose.type = 'button';
+  banner.appendChild(el('i', 'wx-bdot')); banner.appendChild(bText); banner.appendChild(bPause); banner.appendChild(bClose);
+  stageEl.appendChild(banner);
+  var bannerDismissed = null, lastBannerMsg = '';
+  bPause.addEventListener('click', function (e) { e.stopPropagation(); var m = media(); if (m && !m.isPaused()) { m.pause(); } updateConn(); });
+  bClose.addEventListener('click', function (e) { e.stopPropagation(); bannerDismissed = lastBannerMsg.replace(/ · .*$/, ''); banner.classList.remove('wx-on'); });
+
+  function wsOpen() { var w = WT.state && WT.state.ws; return !!(w && w.readyState === 1) && navigator.onLine !== false; }
+  setInterval(function () { if (wsOpen()) { WT.send({ type: 'wx-alive' }); } }, 2000);
+
+  function ago(ms) { var s = Math.round(ms / 1000); return s < 60 ? s + ' s ago' : Math.floor(s / 60) + ' min ago'; }
+  function showBanner(kind, text, ok) {
+    lastBannerMsg = text;
+    var key = text.replace(/ · .*$/, '');
+    if (bannerDismissed === key && !ok) { return; }
+    bText.textContent = text;
+    banner.className = 'wx-banner wx-on' + (ok ? ' wx-ok' : '');
+    var m = media();
+    bPause.style.display = (!ok && m && !m.isPaused()) ? '' : 'none';
+    setIosAlert(ok ? null : text);
+  }
+  function hideBanner() { banner.classList.remove('wx-on'); setIosAlert(null); }
+  var okTimer = null;
+  function updateConn() {
+    var now = Date.now();
+    var mineDown = !wsOpen();
+    if (mineDown && !conn.mineSince) { conn.mineSince = now; }
+    if (!mineDown) { conn.mineSince = 0; }
+    if (mineDown && now - conn.mineSince > 2500 && conn.armed) {
+      conn.mine = true;
+      showBanner('mine', 'You\'re offline · reconnecting… (' + ago(now - conn.mineSince) + ')');
+      return;
+    }
+    if (conn.mine && !mineDown) { conn.mine = false; conn.lastAlive = now; bannerDismissed = null; hideBanner(); }
+    if (!conn.armed) { return; }
+    var silent = now - conn.lastAlive;
+    if (silent > 6500 || conn.left) {
+      if (!conn.droppedAt) { conn.droppedAt = conn.lastAlive || now; conn.droppedPos = localVideo() || media() ? safeTime() : null; bannerDismissed = null; }
+      var where = conn.droppedPos != null ? ' at ' + fmt(conn.droppedPos) : '';
+      showBanner('peer', partner() + (conn.left ? ' left' : '\'s connection dropped') + where + ' · ' + ago(now - conn.droppedAt) + ' — they\'re not watching right now');
+    }
+  }
+  function safeTime() { try { return media().getTime(); } catch (e) { return null; } }
+  setInterval(updateConn, 1000);
+
+  function partnerBack() {
+    var was = conn.droppedAt;
+    conn.lastAlive = Date.now(); conn.left = false; conn.armed = true;
+    if (was) {
+      conn.droppedAt = null; bannerDismissed = null;
+      showBanner('ok', partner() + ' is back ✓', true);
+      clearTimeout(okTimer); okTimer = setTimeout(function () { if (!conn.droppedAt && !conn.mine) { hideBanner(); } }, 4000);
+    }
+  }
+
+  // iPhone native fullscreen hides the page, so the warning goes in as a caption there too.
+  var alertTrack = null, alertCue = null;
+  function setIosAlert(text) {
+    if (!isIOS || !window.VTTCue) { return; }
+    try {
+      if (!alertTrack) { alertTrack = video.addTextTrack('captions', 'Connection', 'en'); alertTrack.mode = 'hidden'; }
+      if (alertCue) { alertTrack.removeCue(alertCue); alertCue = null; }
+      if (text) {
+        var t = video.currentTime || 0;
+        alertCue = new VTTCue(Math.max(0, t - 1), t + 3600, '⚠ ' + text);
+        alertCue.line = 1;
+        alertTrack.addCue(alertCue);
+        alertTrack.mode = video.webkitDisplayingFullscreen ? 'showing' : 'hidden';
+      } else { alertTrack.mode = 'hidden'; }
+    } catch (e) {}
+  }
+  video.addEventListener('webkitbeginfullscreen', function () { if (alertTrack && alertCue) { alertTrack.mode = 'showing'; } });
+  video.addEventListener('webkitendfullscreen', function () { if (alertTrack) { alertTrack.mode = 'hidden'; } });
+
   // ---------------------------------------------------------------- messages from your partner
   var pendingPartnerSubs = null;
   window.WTX = {
     baseRate: function () { return rate; },
     onMessage: function (msg) {
+      if (msg.from || msg.type === 'wx-alive') { if (msg.type === 'wx-alive' || conn.armed) { partnerBack(); } }
       switch (msg.type) {
+        case 'peer-left':
+          if (conn.armed) { conn.left = true; updateConn(); }
+          break;
         case 'wx-subs':
           if (typeof msg.text !== 'string') { return; }
           lastSubText = msg.text;
           if (!localVideo()) { pendingPartnerSubs = { text: msg.text, name: msg.name || 'subtitles', offset: msg.offset || 0 }; toast(partner() + ' added subtitles — they\'ll show once your movie is loaded'); return; }
           offsetMs = +msg.offset || 0;
+          autoRun++; stopSync();
           setSubs(msg.text, msg.name || 'subtitles', true);
           break;
         case 'wx-suboffset':
@@ -451,29 +553,61 @@
   };
 
   // ---------------------------------------------------------------- dialogue boost (per person)
-  var audio = null, boostOn = false;
-  function setBoost(on) {
-    try {
-      if (!audio) {
-        var Ctx = window.AudioContext || window.webkitAudioContext;
-        if (!Ctx) { toast('This browser can\'t do dialogue boost'); return; }
-        var ctx = new Ctx();
+  // One Web Audio graph for the movie: source → analyser (timing auto-sync listens here) → speakers,
+  // or → the dialogue-boost chain → speakers. Only built once the browser lets audio run, so the
+  // movie is never left silent.
+  var audio = null, boostOn = false, audioPending = null, gestureHooked = false;
+  function ensureAudio() {
+    if (audio) { if (audio.ctx.state !== 'running') { audio.ctx.resume(); } return Promise.resolve(audio); }
+    if (audioPending) { return audioPending; }
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) { return Promise.resolve(null); }
+    var ctx;
+    try { ctx = new Ctx(); } catch (e) { return Promise.resolve(null); }
+    var resumed = ctx.state === 'running' ? Promise.resolve() : Promise.race([
+      ctx.resume().catch(function () {}), new Promise(function (r) { setTimeout(r, 600); })]);
+    audioPending = resumed.then(function () {
+      audioPending = null;
+      if (ctx.state !== 'running') {
+        try { ctx.close(); } catch (e) {}
+        if (!gestureHooked) {
+          gestureHooked = true;
+          var retry = function () {
+            gestureHooked = false;
+            document.removeEventListener('pointerdown', retry, true); document.removeEventListener('keydown', retry, true);
+            if (sync) { ensureAudio(); }
+          };
+          document.addEventListener('pointerdown', retry, true); document.addEventListener('keydown', retry, true);
+        }
+        return null;
+      }
+      try {
         var src = ctx.createMediaElementSource(video);
+        var tap = ctx.createAnalyser(); tap.fftSize = 1024; tap.smoothingTimeConstant = 0.2;
         var comp = ctx.createDynamicsCompressor();
         comp.threshold.value = -26; comp.knee.value = 24; comp.ratio.value = 5; comp.attack.value = 0.004; comp.release.value = 0.25;
         var voice = ctx.createBiquadFilter(); voice.type = 'peaking'; voice.frequency.value = 2400; voice.Q.value = 0.9; voice.gain.value = 5;
         var lowcut = ctx.createBiquadFilter(); lowcut.type = 'lowshelf'; lowcut.frequency.value = 160; lowcut.gain.value = -4;
         var gain = ctx.createGain(); gain.gain.value = 1.7;
         comp.connect(voice); voice.connect(lowcut); lowcut.connect(gain); gain.connect(ctx.destination);
-        audio = { ctx: ctx, src: src, chainIn: comp };
-      }
-      audio.ctx.resume();
-      audio.src.disconnect();
-      audio.src.connect(on ? audio.chainIn : audio.ctx.destination);
-      boostOn = on;
-      updatePanel();
-      toast(on ? 'Dialogue boost on: quiet voices louder, loud bangs softer' : 'Dialogue boost off');
-    } catch (e) { toast('Dialogue boost isn\'t available here'); }
+        src.connect(tap); tap.connect(ctx.destination);
+        audio = { ctx: ctx, src: src, tap: tap, analyser: tap, chainIn: comp };
+        return audio;
+      } catch (e) { try { ctx.close(); } catch (x) {} return null; }
+    });
+    return audioPending;
+  }
+  function setBoost(on) {
+    ensureAudio().then(function (a) {
+      if (!a) { toast('Dialogue boost isn\'t available here'); return; }
+      try {
+        a.tap.disconnect();
+        a.tap.connect(on ? a.chainIn : a.ctx.destination);
+        boostOn = on;
+        updatePanel();
+        toast(on ? 'Dialogue boost on: quiet voices louder, loud bangs softer' : 'Dialogue boost off');
+      } catch (e) { toast('Dialogue boost isn\'t available here'); }
+    });
   }
 
   // ---------------------------------------------------------------- ambient light (per person, local files)
@@ -501,6 +635,253 @@
         video.webkitSetPresentationMode(video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture');
       }
     } catch (e) { toast('Picture-in-picture isn\'t available here'); }
+  }
+
+  // ---------------------------------------------------------------- auto subtitles (find + download + sync)
+  // Needs an OpenSubtitles API key pasted once in this browser (🎬 Movie → Auto subtitles).
+  // Only one of you needs it: whatever is found is shared with your partner like a loaded file.
+  var os = { key: load('wx_os_key', ''), user: load('wx_os_user', ''), pass: load('wx_os_pass', '') };
+  var subLang = load('wx_lang', 'en');
+  var autoOn = load('wx_autosubs', true);
+  var autoStatus = '';
+  var curFile = null, autoRun = 0;
+  var LANGS = [['en', 'English'], ['fr', 'Français'], ['es', 'Español'], ['pt-pt', 'Português'], ['de', 'Deutsch']];
+
+  function setStatus(t) { autoStatus = t; updatePanel(); }
+
+  // OpenSubtitles "moviehash": file size + the 64-bit little-endian words of the first and last 64 KiB.
+  function movieHash(f) {
+    if (typeof BigInt === 'undefined' || f.size < 131072) { return Promise.resolve(null); }
+    var CH = 65536, MASK = (BigInt(1) << BigInt(64)) - BigInt(1);
+    function sum(buf) {
+      var dv = new DataView(buf), h = BigInt(0);
+      for (var i = 0; i + 8 <= buf.byteLength; i += 8) {
+        h = (h + (BigInt(dv.getUint32(i + 4, true)) << BigInt(32)) + BigInt(dv.getUint32(i, true))) & MASK;
+      }
+      return h;
+    }
+    return Promise.all([f.slice(0, CH).arrayBuffer(), f.slice(f.size - CH).arrayBuffer()]).then(function (b) {
+      var h = (BigInt(f.size) + sum(b[0]) + sum(b[1])) & MASK;
+      var s = h.toString(16);
+      while (s.length < 16) { s = '0' + s; }
+      return s;
+    }).catch(function () { return null; });
+  }
+
+  // "Show.Name.S03E02.1080p.WEB.x264-GRP.mkv" → {query:"show name", season:3, episode:2}
+  // "The.Dark.Knight.2008.1080p.BluRay.x264.mp4" → {query:"the dark knight", year:2008}
+  function nameInfo(fileName) {
+    var base = fileName.replace(/\.[a-z0-9]{2,4}$/i, '');
+    var s = base.replace(/\[[^\]]*\]/g, ' ').replace(/@\w+/g, ' ').replace(/[._]+/g, ' ');
+    var info = { tokens: tokensOf(base) };
+    var ep = /\bS(\d{1,2}) ?E(\d{1,3})\b/i.exec(s) || /\b(\d{1,2})x(\d{2,3})\b/.exec(s);
+    if (ep) {
+      info.season = +ep[1]; info.episode = +ep[2];
+      s = s.slice(0, ep.index).replace(/\b(19|20)\d{2}\s*$/, '');
+    } else {
+      var y = /\b(19|20)\d{2}\b/.exec(s);
+      if (y && y.index > 0) { info.year = +y[0]; s = s.slice(0, y.index); }
+      s = s.replace(/\b(2160p|1080p|720p|480p|4k|uhd|x264|x265|h ?264|h ?265|hevc|web[- ]?dl|webrip|bluray|blu[- ]?ray|brrip|bdrip|hdrip|dvdrip|hdtv|yify|yts|rarbg|proper|repack|extended|remastered|aac|ac3|dts|ddp?5 1)\b.*$/i, '');
+    }
+    info.query = s.replace(/[()\-]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    return info;
+  }
+  function tokensOf(t) { return String(t).toLowerCase().replace(/\.[a-z0-9]{2,4}$/, '').split(/[^a-z0-9]+/).filter(function (x) { return x; }); }
+
+  function scoreOf(r, info) {
+    var sc = 0;
+    if (r.hash) { sc += 1000; }
+    if (info.season && r.season && (r.season !== info.season || r.episode !== info.episode)) { return -1e9; }
+    var rt = tokensOf(r.release + ' ' + r.file), set = {};
+    rt.forEach(function (x) { set[x] = 1; });
+    var common = 0;
+    info.tokens.forEach(function (x) { if (set[x]) { common++; } });
+    sc += 100 * common / Math.max(1, Math.max(info.tokens.length, rt.length / 2));
+    var grp = info.tokens[info.tokens.length - 1];
+    if (grp && grp.length > 1 && set[grp]) { sc += 15; }
+    if (r.machine) { sc -= 300; }
+    if (r.hi) { sc -= 4; }
+    sc += Math.log(1 + (r.downloads || 0)) / Math.LN10 * 4;
+    return sc;
+  }
+
+  function osHeaders() {
+    var h = { 'X-Os-Key': os.key };
+    if (os.user && os.pass) { h['X-Os-User'] = os.user; h['X-Os-Pass'] = os.pass; }
+    return h;
+  }
+  function apiSearch(params) {
+    var qs = Object.keys(params).filter(function (k) { return params[k] != null && params[k] !== ''; })
+      .map(function (k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
+    return fetch('/wx/subs/search?' + qs, { headers: osHeaders() }).then(function (r) {
+      return r.json().then(function (j) { if (!r.ok) { throw new Error(j.error || ('error ' + r.status)); } return j.results || []; });
+    });
+  }
+  function apiGet(id) {
+    return fetch('/wx/subs/get?id=' + id, { headers: osHeaders() }).then(function (r) {
+      if (!r.ok) { return r.json().then(function (j) { var e = new Error(j.error || ('error ' + r.status)); e.status = r.status; throw e; }); }
+      return r.arrayBuffer().then(function (buf) {
+        var n = r.headers.get('X-Sub-Name');
+        return { buf: buf, name: n ? decodeURIComponent(n) : 'subtitles.srt' };
+      });
+    });
+  }
+
+  function autoFind(f, manual) {
+    if (!os.key) { if (manual) { setStatus('Paste your OpenSubtitles API key first.'); } return; }
+    if (!f || !localVideo()) { if (manual) { setStatus('Load a movie file first.'); } return; }
+    var run = ++autoRun;
+    var info = nameInfo(f.name);
+    if (!info.query) { setStatus('Couldn\'t read a title from the file name.'); return; }
+    setStatus('Looking for ' + (LANGS.filter(function (l) { return l[0] === subLang; })[0] || [0, subLang])[1] + ' subtitles…');
+    movieHash(f).then(function (hash) {
+      if (run !== autoRun) { return null; }
+      var p = { languages: subLang, moviehash: hash, query: info.query, season_number: info.season, episode_number: info.episode, year: info.year };
+      return apiSearch(p).then(function (res) {
+        if (res.length || !info.year) { return res; }
+        p.year = null; return apiSearch(p); // the year in the file name is sometimes wrong
+      });
+    }).then(function (res) {
+      if (!res || run !== autoRun) { return; }
+      var ranked = res.map(function (r) { return { r: r, s: scoreOf(r, info) }; })
+        .filter(function (x) { return x.s > -1e8; })
+        .sort(function (a, b) { return b.s - a.s; });
+      if (!ranked.length) { setStatus('No subtitles found for "' + info.query + '". Try a subtitle file.'); if (manual) { toast('No subtitles found online for this one'); } return; }
+      var tries = ranked.slice(0, 3);
+      var attempt = function (i) {
+        if (i >= tries.length) { setStatus('Couldn\'t download a subtitle. Try again later or load a file.'); return; }
+        var pick = tries[i].r;
+        return apiGet(pick.id).then(function (got) {
+          if (run !== autoRun || !localVideo()) { return; }
+          if (cues.length && !manual) { setStatus('Subtitles already on. (Found one too: ' + pick.release + ')'); return; }
+          var text = decode(got.buf);
+          offsetMs = 0;
+          if (!setSubs(text, pick.release || got.name, false)) { return attempt(i + 1); }
+          setOffset(0, false);
+          if (pick.hash) {
+            setStatus('Exact match for this file: ' + pick.release);
+            toast('Subtitles found for both of you · exact match for this file');
+          } else {
+            setStatus('Found: ' + pick.release + '. Timing will be checked against the voices as you watch.');
+            toast('Subtitles found for both of you · fine-tuning timing as you watch');
+            startSync();
+          }
+        }).catch(function (e) {
+          if (run !== autoRun) { return; }
+          if (e.status === 429 || e.status === 401) { setStatus(e.message); if (manual) { toast(e.message); } return; }
+          return attempt(i + 1);
+        });
+      };
+      return attempt(0);
+    }).catch(function (e) {
+      if (run !== autoRun) { return; }
+      setStatus(e.message || 'Subtitle search failed.');
+      if (manual) { toast(e.message || 'Subtitle search failed'); }
+    });
+  }
+
+  // ---------------------------------------------------------------- timing auto-sync
+  // Listens to the movie (voice band 300–3400 Hz, 20× a second) while you watch and lines the
+  // subtitles up with the speech: tries every shift within ±20 s, plus the 23.976 ↔ 25 fps stretch
+  // (the usual reason a "right" subtitle slowly drifts). Applied for both of you once it's sure.
+  var sync = null; // { energy, seen, n, checks, manual }
+  function startSync() {
+    if (isIOS || coarse) { return; } // phones: keep audio untouched
+    var d = video.duration;
+    if (!isFinite(d) || d <= 0) { return; }
+    var len = Math.ceil(d * 20) + 1;
+    sync = { energy: new Float32Array(len), seen: new Uint8Array(len), n: 0, nextCheck: 1500, checks: 0, done: false, key: fileKey };
+    ensureAudio(false);
+  }
+  function stopSync() { sync = null; }
+  var freqBuf = null;
+  setInterval(function () {
+    if (!sync || sync.done || !audio || !audio.analyser || video.paused || video.seeking || video.muted || !localVideo()) { return; }
+    if (sync.key !== fileKey) { sync = null; return; }
+    var a = audio.analyser;
+    if (!freqBuf || freqBuf.length !== a.frequencyBinCount) { freqBuf = new Float32Array(a.frequencyBinCount); }
+    a.getFloatFrequencyData(freqBuf);
+    var hz = audio.ctx.sampleRate / 2 / freqBuf.length;
+    var lo = Math.floor(300 / hz), hi = Math.ceil(3400 / hz), p = 0;
+    for (var i = lo; i <= hi && i < freqBuf.length; i++) { p += Math.pow(10, freqBuf[i] / 10); }
+    if (!(p > 1e-11)) { return; } // silence / no signal
+    var bin = Math.floor(video.currentTime * 20);
+    if (bin < 0 || bin >= sync.energy.length) { return; }
+    if (!sync.seen[bin]) { sync.n++; }
+    sync.seen[bin] = 1;
+    sync.energy[bin] = 10 * Math.log(p) / Math.LN10;
+    if (sync.n >= sync.nextCheck) { sync.nextCheck += 2400; setTimeout(analyseSync, 0); }
+  }, 50);
+
+  function analyseSync() {
+    if (!sync || sync.done || !cues.length) { return; }
+    var E = sync.energy, S = sync.seen, L = E.length;
+    var idx = [];
+    for (var i = 0; i < L; i++) { if (S[i]) { idx.push(i); } }
+    if (idx.length < 1200) { return; }
+    // High-pass: each sample minus the average of the ~10 s of listened audio around it, clipped.
+    var x = new Float32Array(idx.length), W = 100, acc = 0, lo = 0, hi = -1;
+    for (var k = 0; k < idx.length; k++) {
+      while (hi + 1 < idx.length && hi + 1 <= k + W) { hi++; acc += E[idx[hi]]; }
+      while (lo < k - W) { acc -= E[idx[lo]]; lo++; }
+      var v = E[idx[k]] - acc / (hi - lo + 1);
+      x[k] = v > 12 ? 12 : (v < -12 ? -12 : v);
+    }
+    var mean = 0;
+    for (k = 0; k < x.length; k++) { mean += x[k]; }
+    mean /= x.length;
+    for (k = 0; k < x.length; k++) { x[k] -= mean; }
+    var R = 400; // ±20 s in 50 ms bins
+    var scales = [1, 25 / 23.976, 23.976 / 25];
+    var best = { sc: -Infinity, k: 0, d: 0 }, curScore = -Infinity, perScale = [];
+    scales.forEach(function (sk, si) {
+      // Cue bitmap with this stretch, padded by R on both sides.
+      var C = new Uint8Array(L + 2 * R), covered = 0;
+      cues.forEach(function (c) {
+        var a = Math.floor(c.s * sk / 50), b = Math.floor(c.e * sk / 50);
+        if (b < 0 || a >= L) { return; }
+        for (var j = Math.max(a, -R); j <= b && j < L + R; j++) { C[j + R] = 1; }
+        covered++;
+      });
+      var scores = new Float32Array(2 * R + 1);
+      for (var d = -R; d <= R; d++) {
+        var sum = 0;
+        for (var q = 0; q < idx.length; q++) { var ci = idx[q] - d + R; if (ci >= 0 && ci < C.length && C[ci]) { sum += x[q]; } }
+        scores[d + R] = sum;
+        if (sum > best.sc) { best = { sc: sum, k: si, d: d }; }
+      }
+      perScale.push(scores);
+      if (si === 0) { var cd = Math.round(offsetMs / 50); if (cd >= -R && cd <= R) { curScore = scores[cd + R]; } }
+    });
+    // How sure: the winning shift must clearly beat any shift more than 1.5 s away from it.
+    var sc0 = perScale[best.k], second = -Infinity;
+    for (var dd = -R; dd <= R; dd++) { if (Math.abs(dd - best.d) > 30 && sc0[dd + R] > second) { second = sc0[dd + R]; } }
+    sync.checks++;
+    var sure = best.sc > 0 && best.sc > second * 1.2 && best.sc > curScore * 1.08;
+    var newOff = best.d * 50;
+    if (!sure) { if (sync.checks >= 4) { sync.done = true; setStatus(autoStatus.replace(/ Timing will.*$/, '') + ' Timing looks fine.'); } return; }
+    if (best.k === 0 && Math.abs(newOff - offsetMs) < 200) { if (sync.checks >= 2) { sync.done = true; } return; }
+    if (sync.manual) { return; }
+    if (best.k !== 0) {
+      var f = scales[best.k];
+      cues = cues.map(function (c) { return { s: Math.round(c.s * f), e: Math.round(c.e * f), t: c.t }; });
+      var srt = toSrt(cues);
+      setSubs(srt, subName, false);
+    }
+    setOffset(newOff, false);
+    var msg = 'Subtitle timing fixed for both of you: ' + (newOff === 0 ? 'speed matched' : offsetLabel()) + (best.k ? ' (frame-rate corrected)' : '');
+    setStatus(msg);
+    toast(msg);
+    if (sync.checks >= 3) { sync.done = true; }
+  }
+  function toSrt(list) {
+    function ts(ms) {
+      ms = Math.max(0, Math.round(ms));
+      var h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60, r = ms % 1000;
+      var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+      return p2(h) + ':' + p2(m) + ':' + p2(s) + ',' + (r < 10 ? '00' : r < 100 ? '0' : '') + r;
+    }
+    return list.map(function (c, i) { return (i + 1) + '\n' + ts(c.s) + ' --> ' + ts(c.e) + '\n' + c.t + '\n'; }).join('\n');
   }
 
   // ---------------------------------------------------------------- the 🎬 Movie panel
@@ -531,11 +912,14 @@
     subInput.value = '';
     if (!f) { return; }
     if (!localVideo()) { toast('Load the movie first, then its subtitles'); return; }
-    f.arrayBuffer().then(function (buf) { offsetMs = 0; setSubs(decode(buf), f.name, false); setOffset(0, false); });
+    autoRun++;
+    f.arrayBuffer().then(function (buf) { offsetMs = 0; if (setSubs(decode(buf), f.name, false)) { setOffset(0, false); autoStatus = ''; startSync(); } });
   });
 
   function updatePanel() {
     if (!panelOpen) { return; }
+    var ae = document.activeElement;
+    if (ae && ae.classList && ae.classList.contains('wx-input') && panel.contains(ae)) { return; } // don't wipe what you're typing
     panel.textContent = '';
     var head = el('div', 'wx-head');
     head.appendChild(el('h3', null, 'Movie'));
@@ -560,13 +944,55 @@
       note('Whoever loads a subtitle file, it appears for both of you.');
     }
 
+    section('Auto subtitles');
+    if (!os.key) {
+      note('Paste your OpenSubtitles API key once (the same one Reel uses) and subtitles are found and timed for you. It stays in this browser; your partner doesn\'t need one.');
+      var kr = row();
+      var kin = document.createElement('input');
+      kin.type = 'password'; kin.placeholder = 'OpenSubtitles API key'; kin.className = 'wx-input'; kin.autocomplete = 'off';
+      kr.appendChild(kin);
+      kr.appendChild(pill('Save', false, function () {
+        kin.blur();
+        var v = kin.value.trim();
+        if (v.length < 10) { toast('That doesn\'t look like an API key'); return; }
+        os.key = v; store('wx_os_key', v); updatePanel();
+        if (vid && !cues.length && curFile) { autoFind(curFile, true); }
+      }));
+    } else {
+      var ar = row();
+      ar.appendChild(pill(cues.length ? 'Find better subtitles' : 'Find subtitles now', false, function () { autoFind(curFile, true); }, !vid || !curFile));
+      ar.appendChild(pill(autoOn ? 'Auto-find: on' : 'Auto-find: off', autoOn, function () { autoOn = !autoOn; store('wx_autosubs', autoOn); updatePanel(); }));
+      var lr = row();
+      LANGS.forEach(function (l) {
+        lr.appendChild(pill(l[1], subLang === l[0], function () { subLang = l[0]; store('wx_lang', l[0]); updatePanel(); }));
+      });
+      if (autoStatus) { note(autoStatus); }
+      if (!os.user) {
+        var lg = row();
+        var uin = document.createElement('input'); uin.placeholder = 'OpenSubtitles username (optional)'; uin.className = 'wx-input'; uin.autocomplete = 'off';
+        var pin = document.createElement('input'); pin.type = 'password'; pin.placeholder = 'password'; pin.className = 'wx-input'; pin.autocomplete = 'off';
+        lg.appendChild(uin); lg.appendChild(pin);
+        lg.appendChild(pill('Save login', false, function () {
+          uin.blur(); pin.blur();
+          if (!uin.value.trim() || !pin.value) { return; }
+          os.user = uin.value.trim(); os.pass = pin.value; store('wx_os_user', os.user); store('wx_os_pass', os.pass); updatePanel();
+        }));
+        note('A login raises the daily download limit (5 → 20).');
+      }
+      var fr = row();
+      fr.appendChild(pill('Forget key' + (os.user ? ' & login' : ''), false, function () {
+        os = { key: '', user: '', pass: '' }; ['wx_os_key', 'wx_os_user', 'wx_os_pass'].forEach(function (k) { try { localStorage.removeItem(k); } catch (e) {} });
+        updatePanel();
+      }));
+    }
+
     section('Subtitle timing (for both of you)');
     var r2 = row();
     r2.appendChild(el('span', 'wx-offset', offsetLabel()));
     [[-1000, '−1s'], [-100, '−0.1s'], [100, '+0.1s'], [1000, '+1s']].forEach(function (x) {
-      r2.appendChild(pill(x[1], false, function () { setOffset(offsetMs + x[0], false); }, !cues.length));
+      r2.appendChild(pill(x[1], false, function () { if (sync) { sync.manual = true; } setOffset(offsetMs + x[0], false); }, !cues.length));
     });
-    r2.appendChild(pill('Reset', false, function () { setOffset(0, false); }, !cues.length || !offsetMs));
+    r2.appendChild(pill('Reset', false, function () { if (sync) { sync.manual = true; } setOffset(0, false); }, !cues.length || !offsetMs));
     note('Subtitles too early? Press +. Too late? Press −.');
 
     section('Subtitle size (just you)');
