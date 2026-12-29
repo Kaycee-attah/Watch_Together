@@ -314,20 +314,61 @@
   applySize();
 
   // iPhone: Apple's own fullscreen player can't show page overlays, so the cues also go in a native track.
+  // When the <video> itself goes fullscreen (iPhone always; laptops via the player's own ⛶ button)
+  // the page — and our overlay — is hidden. So the same lines also live in a real <track> on the
+  // video, switched on only then. The connection warning rides along as an extra line.
+  var trackEl = null, trackUrl = null, trackTimer = null, alertText = null;
+  function videoIsFullscreen() {
+    var fe = document.fullscreenElement || document.webkitFullscreenElement;
+    return fe === video || !!video.webkitDisplayingFullscreen;
+  }
+  function vttTime(ms) {
+    ms = Math.max(0, Math.round(ms));
+    var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    var r = ms % 1000;
+    return p2(Math.floor(ms / 3600000)) + ':' + p2(Math.floor(ms / 60000) % 60) + ':' + p2(Math.floor(ms / 1000) % 60) + '.' + (r < 10 ? '00' : r < 100 ? '0' : '') + r;
+  }
+  function trackMode() {
+    if (!trackEl || !trackEl.track) { return; }
+    trackEl.track.mode = videoIsFullscreen() ? 'showing' : 'hidden';
+  }
   function rebuildNativeTrack() {
-    if (!isIOS || !window.VTTCue) { return; }
+    clearTimeout(trackTimer);
+    trackTimer = setTimeout(buildTrack, 150);
+  }
+  function buildTrack() {
     try {
-      if (!nativeTrack) { nativeTrack = video.addTextTrack('subtitles', 'Subtitles', 'en'); nativeTrack.mode = 'hidden'; }
-      var old = nativeTrack.cues ? Array.prototype.slice.call(nativeTrack.cues) : [];
-      old.forEach(function (c) { nativeTrack.removeCue(c); });
-      cues.forEach(function (c) {
-        var s = (c.s + offsetMs) / 1000, e = (c.e + offsetMs) / 1000;
-        if (e > 0) { nativeTrack.addCue(new VTTCue(Math.max(0, s), e, c.t)); }
-      });
+      var out = ['WEBVTT', ''];
+      if (alertText) {
+        var t = (video.currentTime || 0) * 1000;
+        out.push(vttTime(t - 1000) + ' --> ' + vttTime(t + 3600000) + ' line:5%', '⚠ ' + alertText, '');
+      }
+      if (subsOn) {
+        cues.forEach(function (c) {
+          var s0 = c.s + offsetMs, e0 = c.e + offsetMs;
+          if (e0 > 0) { out.push(vttTime(s0) + ' --> ' + vttTime(e0), c.t.replace(/-->/g, '→'), ''); }
+        });
+      }
+      var old = trackEl, oldUrl = trackUrl;
+      if (!cues.length && !alertText) { trackEl = null; trackUrl = null; }
+      else {
+        trackUrl = URL.createObjectURL(new Blob([out.join('\n')], { type: 'text/vtt' }));
+        trackEl = document.createElement('track');
+        trackEl.kind = 'subtitles'; trackEl.label = subName ? 'Subtitles' : 'Watch Together'; trackEl.srclang = 'en';
+        trackEl.src = trackUrl;
+        video.appendChild(trackEl);
+        trackMode();
+        trackEl.addEventListener('load', trackMode);
+      }
+      if (old) { if (old.track) { old.track.mode = 'disabled'; } old.remove(); }
+      if (oldUrl) { setTimeout(function () { URL.revokeObjectURL(oldUrl); }, 5000); }
+      nativeTrack = trackEl && trackEl.track;
     } catch (e) {}
   }
-  video.addEventListener('webkitbeginfullscreen', function () { if (nativeTrack && subsOn) { nativeTrack.mode = 'showing'; } });
-  video.addEventListener('webkitendfullscreen', function () { if (nativeTrack) { nativeTrack.mode = 'hidden'; } });
+  ['fullscreenchange', 'webkitfullscreenchange'].forEach(function (ev) { document.addEventListener(ev, trackMode); });
+  video.addEventListener('webkitbeginfullscreen', function () { setTimeout(trackMode, 0); });
+  video.addEventListener('webkitendfullscreen', function () { setTimeout(trackMode, 0); });
+  video.addEventListener('webkitpresentationmodechanged', function () { setTimeout(trackMode, 0); });
 
   function setSubs(text, name, fromPartner) {
     var parsed = parseSubs(text);
@@ -423,13 +464,16 @@
     } else if (pendingPartnerSubs) {
       var ps = pendingPartnerSubs; pendingPartnerSubs = null;
       setTimeout(function () { offsetMs = ps.offset || 0; setSubs(ps.text, ps.name, true); }, 300);
-    } else if (autoOn && !os.key) {
-      var k0 = fileKey;
-      setTimeout(function () { if (k0 === fileKey && !cues.length && !pendingPartnerSubs) { toast('No subtitles yet · 🎬 Movie → Auto subtitles: paste your OpenSubtitles key once to find them automatically'); } }, 4000);
-    } else if (autoOn && os.key) {
-      // Nothing yet: quietly look online once the movie is up (unless your partner shares some first).
-      var key = fileKey;
-      setTimeout(function () { if (key === fileKey && !cues.length && !pendingPartnerSubs) { autoFind(f, false); } }, 3500);
+    } else {
+      // Your partner may already have subtitles for this movie: ask them to send them again.
+      var k1 = fileKey;
+      setTimeout(function () { if (k1 === fileKey && !cues.length) { WT.send({ type: 'wx-need-subs' }); } }, 1200);
+      if (autoOn && !os.key) {
+        setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { toast('No subtitles yet · 🎬 Movie → Auto subtitles: paste your OpenSubtitles key once to find them automatically'); } }, 4000);
+      } else if (autoOn && os.key) {
+        // Nothing yet: quietly look online once the movie is up (unless your partner shares some first).
+        setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { autoFind(f, false); } }, 3500);
+      }
     }
     rebuildNativeTrack(); updatePanel();
     video.addEventListener('loadedmetadata', function once() { video.removeEventListener('loadedmetadata', once); offerResume(); });
@@ -500,24 +544,12 @@
     }
   }
 
-  // iPhone native fullscreen hides the page, so the warning goes in as a caption there too.
-  var alertTrack = null, alertCue = null;
+  // When the video itself is fullscreen the page is hidden, so the warning goes into the video's track too.
   function setIosAlert(text) {
-    if (!isIOS || !window.VTTCue) { return; }
-    try {
-      if (!alertTrack) { alertTrack = video.addTextTrack('captions', 'Connection', 'en'); alertTrack.mode = 'hidden'; }
-      if (alertCue) { alertTrack.removeCue(alertCue); alertCue = null; }
-      if (text) {
-        var t = video.currentTime || 0;
-        alertCue = new VTTCue(Math.max(0, t - 1), t + 3600, '⚠ ' + text);
-        alertCue.line = 1;
-        alertTrack.addCue(alertCue);
-        alertTrack.mode = video.webkitDisplayingFullscreen ? 'showing' : 'hidden';
-      } else { alertTrack.mode = 'hidden'; }
-    } catch (e) {}
+    if (text === alertText) { return; }
+    if (text && alertText && text.replace(/ · .*$/, '') === alertText.replace(/ · .*$/, '')) { return; } // just the "N s ago" ticking
+    alertText = text; rebuildNativeTrack();
   }
-  video.addEventListener('webkitbeginfullscreen', function () { if (alertTrack && alertCue) { alertTrack.mode = 'showing'; } });
-  video.addEventListener('webkitendfullscreen', function () { if (alertTrack) { alertTrack.mode = 'hidden'; } });
 
   // ---------------------------------------------------------------- messages from your partner
   var pendingPartnerSubs = null;
@@ -526,6 +558,9 @@
     onMessage: function (msg) {
       if (msg.from || msg.type === 'wx-alive') { if (msg.type === 'wx-alive' || conn.armed) { partnerBack(); } }
       switch (msg.type) {
+        case 'wx-need-subs':
+          if (lastSubText && cues.length) { WT.send({ type: 'wx-subs', name: subName, text: lastSubText, offset: offsetMs }); }
+          break;
         case 'peer-left':
           if (conn.armed) { conn.left = true; updateConn(); }
           break;
@@ -939,7 +974,7 @@
     if (cues.length) {
       r1.appendChild(pill(subsOn ? 'On' : 'Off', subsOn, function () {
         subsOn = !subsOn; shown = undefined; renderSub(); refreshVisibility();
-        if (nativeTrack) { nativeTrack.mode = 'hidden'; }
+        rebuildNativeTrack();
         updatePanel();
       }));
       note(subName + ' · ' + cues.length + ' lines · shared with ' + partner().replace('Your partner', 'your partner'));
