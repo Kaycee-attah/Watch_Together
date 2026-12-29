@@ -423,6 +423,9 @@
     } else if (pendingPartnerSubs) {
       var ps = pendingPartnerSubs; pendingPartnerSubs = null;
       setTimeout(function () { offsetMs = ps.offset || 0; setSubs(ps.text, ps.name, true); }, 300);
+    } else if (autoOn && !os.key) {
+      var k0 = fileKey;
+      setTimeout(function () { if (k0 === fileKey && !cues.length && !pendingPartnerSubs) { toast('No subtitles yet · 🎬 Movie → Auto subtitles: paste your OpenSubtitles key once to find them automatically'); } }, 4000);
     } else if (autoOn && os.key) {
       // Nothing yet: quietly look online once the movie is up (unless your partner shares some first).
       var key = fileKey;
