@@ -24,6 +24,18 @@ export default {
       return turnCredentials(env)
     }
 
+    // Subtitles for everyone: the OpenSubtitles key lives only in this Pages project's secrets
+    // (OS_KEY), never in git or on Render. Visitors with their own key in the page still use theirs.
+    if (url.pathname === '/wx/subs/status') {
+      return new Response(JSON.stringify({ shared: !!env.OS_KEY }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+    }
+    if (env.OS_KEY && (url.pathname === '/wx/subs/search' || url.pathname === '/wx/subs/get') && !request.headers.get('x-os-key')) {
+      const h = new Headers(request.headers)
+      h.set('x-os-key', env.OS_KEY)
+      h.delete('host')
+      return fetch(target, { method: 'GET', headers: h })
+    }
+
     // WebSocket: hand the upgrade straight through; Cloudflare pipes both ways.
     if ((request.headers.get('upgrade') || '').toLowerCase() === 'websocket') {
       return fetch(new Request(target, request))

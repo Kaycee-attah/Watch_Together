@@ -2053,6 +2053,10 @@ const server = http.createServer((req, res) => {
     subsProxy(path, new URL(req.url, 'http://x').searchParams, req.headers)
       .then((r) => { res.writeHead(r.status, r.headers); res.end(r.body); })
       .catch(() => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Couldn\'t reach OpenSubtitles. Try again in a moment.' })); });
+  } else if (path === '/wx/subs/status') {
+    // The Cloudflare relay answers this itself (with a shared key there); Render has none.
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end('{"shared":false}');
   } else if (path === '/wx/turn') {
     // The Cloudflare relay answers this itself when it has TURN credentials; this is the fallback.
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });

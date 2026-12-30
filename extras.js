@@ -587,12 +587,14 @@
       // Your partner may already have subtitles for this movie: ask them to send them again.
       var k1 = fileKey;
       setTimeout(function () { if (k1 === fileKey && !cues.length) { WT.send({ type: 'wx-need-subs' }); } }, 1200);
-      if (autoOn && !os.key) {
-        setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { toast('No subtitles yet · 🎬 Movie → Auto subtitles: paste your OpenSubtitles key once to find them automatically'); } }, 4000);
-      } else if (autoOn && os.key) {
-        // Nothing yet: quietly look online once the movie is up (unless your partner shares some first).
-        setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { autoFind(f, false); } }, 3500);
-      }
+      sharedKnown.then(function () {
+        if (autoOn && !haveKey()) {
+          setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { toast('No subtitles yet · 🎬 Movie → Auto subtitles: paste your OpenSubtitles key once to find them automatically'); } }, 4000);
+        } else if (autoOn) {
+          // Nothing yet: quietly look online once the movie is up (unless your partner shares some first).
+          setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { autoFind(f, false); } }, 3500);
+        }
+      });
     }
     rebuildNativeTrack(); updatePanel();
     video.addEventListener('loadedmetadata', function once() { video.removeEventListener('loadedmetadata', once); offerResume(); });
@@ -876,6 +878,11 @@
   // Needs an OpenSubtitles API key pasted once in this browser (🎬 Movie → Auto subtitles).
   // Only one of you needs it: whatever is found is shared with your partner like a loaded file.
   var os = { key: load('wx_os_key', ''), user: load('wx_os_user', ''), pass: load('wx_os_pass', '') };
+  // The Cloudflare link has a key of its own, so subtitles work in any browser without pasting one.
+  var sharedKey = false;
+  var sharedKnown = fetch('/wx/subs/status', { cache: 'no-store' }).then(function (r) { return r.json(); })
+    .then(function (j) { sharedKey = !!(j && j.shared); updatePanel(); return sharedKey; }).catch(function () { return false; });
+  function haveKey() { return !!os.key || sharedKey; }
   var subLang = load('wx_lang', 'en');
   var autoOn = load('wx_autosubs', true);
   var autoStatus = '';
@@ -934,6 +941,13 @@
     sc += 100 * common / Math.max(1, Math.max(info.tokens.length, rt.length / 2));
     var grp = info.tokens[info.tokens.length - 1];
     if (grp && grp.length > 1 && set[grp]) { sc += 15; }
+    // Compare the titles themselves: "The Karate Kid Part III" isn't "The Karate Kid".
+    var want = (info.query || '').split(' ').filter(Boolean), got = nameInfo(r.release || r.file || '').query.split(' ').filter(Boolean);
+    var wantSet = {}; want.forEach(function (x) { wantSet[x] = 1; });
+    var extra = got.filter(function (x) { return !wantSet[x]; }).length;
+    var missing = want.filter(function (x) { return got.indexOf(x) < 0; }).length;
+    if (want.length && got.length) { sc -= 30 * Math.min(3, extra) + 30 * Math.min(3, missing); }
+    if (info.year && r.year && Math.abs(r.year - info.year) > 1) { sc -= 80; }
     if (r.machine) { sc -= 300; }
     if (r.hi) { sc -= 4; }
     sc += Math.log(1 + (r.downloads || 0)) / Math.LN10 * 4;
@@ -941,8 +955,9 @@
   }
 
   function osHeaders() {
-    var h = { 'X-Os-Key': os.key };
-    if (os.user && os.pass) { h['X-Os-User'] = os.user; h['X-Os-Pass'] = os.pass; }
+    var h = {};
+    if (os.key) { h['X-Os-Key'] = os.key; }
+    if (os.key && os.user && os.pass) { h['X-Os-User'] = os.user; h['X-Os-Pass'] = os.pass; }
     return h;
   }
   function apiSearch(params) {
@@ -963,7 +978,7 @@
   }
 
   function autoFind(f, manual) {
-    if (!os.key) { if (manual) { setStatus('Paste your OpenSubtitles API key first.'); } return; }
+    if (!haveKey()) { if (manual) { setStatus('Paste your OpenSubtitles API key first.'); } return; }
     if (!f || !localVideo()) { if (manual) { setStatus('Load a movie file first.'); } return; }
     var run = ++autoRun;
     var info = nameInfo(f.name);
@@ -975,6 +990,22 @@
       return apiSearch(p).then(function (res) {
         if (res.length || !info.year) { return res; }
         p.year = null; return apiSearch(p); // the year in the file name is sometimes wrong
+      }).then(function (res) {
+        // Nothing for "editted karate kid"? Drop extra words at the start or end ("the karate kid", "karate kid").
+        var words = info.query.split(' ');
+        var variants = [];
+        for (var cut = 1; cut <= 2 && words.length - cut >= 2; cut++) {
+          variants.push(words.slice(cut).join(' '));
+          variants.push(words.slice(0, words.length - cut).join(' '));
+        }
+        var next = function (i) {
+          if (res.length || i >= variants.length || run !== autoRun) { return res; }
+          return apiSearch({ languages: subLang, query: variants[i], season_number: info.season, episode_number: info.episode }).then(function (r2) {
+            if (r2.length) { info.query = variants[i]; info.tokens = tokensOf(variants[i]); }
+            res = r2; return next(i + 1);
+          });
+        };
+        return next(0);
       });
     }).then(function (res) {
       if (!res || run !== autoRun) { return; }
@@ -1180,7 +1211,7 @@
     }
 
     section('Auto subtitles');
-    if (!os.key) {
+    if (!haveKey()) {
       note('Paste your OpenSubtitles API key once (the same one Reel uses) and subtitles are found and timed for you. It stays in this browser; your partner doesn\'t need one.');
       var kr = row();
       var kin = document.createElement('input');
@@ -1214,8 +1245,9 @@
         }));
         note('A login raises the daily download limit (5 → 20).');
       }
+      if (!os.key) { note('Using this site\'s shared key, nothing to set up.'); }
       var fr = row();
-      fr.appendChild(pill('Forget key' + (os.user ? ' & login' : ''), false, function () {
+      if (os.key) fr.appendChild(pill('Forget key' + (os.user ? ' & login' : ''), false, function () {
         os = { key: '', user: '', pass: '' }; ['wx_os_key', 'wx_os_user', 'wx_os_pass'].forEach(function (k) { try { localStorage.removeItem(k); } catch (e) {} });
         updatePanel();
       }));
