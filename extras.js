@@ -93,6 +93,7 @@
     '.wx-banner{position:absolute;top:14px;left:50%;transform:translate(-50%,-8px);z-index:40;display:flex;align-items:center;gap:10px;max-width:calc(100% - 28px);padding:10px 12px 10px 14px;border-radius:14px;background:rgba(150,28,28,.92);color:#fff;font-size:15px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;}' +
     '.wx-banner.wx-on{opacity:1;pointer-events:auto;transform:translate(-50%,0);}' +
     '.wx-banner.wx-ok{background:rgba(30,120,60,.92);}' +
+    '.wx-pnote{top:auto;bottom:70px;background:rgba(150,90,10,.95);font-size:14px;line-height:1.4;}' +
     '.wx-banner button{border:0;border-radius:100px;padding:6px 12px;font:inherit;font-size:13px;background:#fff;color:#7a1414;cursor:pointer;}' +
     '.wx-banner button.wx-ghost{background:transparent;color:#fff;padding:6px 8px;}' +
     '.wx-bdot{width:10px;height:10px;border-radius:50%;background:#ffd24a;flex:none;animation:wxpulse 1s infinite;}' +
@@ -638,6 +639,74 @@
     alertText = text; rebuildNativeTrack();
   }
 
+  // ---------------------------------------------------------------- "this device can't play the file"
+  // iPhones can't play MKV/AVI files (or DTS audio, some HEVC) and the browser fails silently: play
+  // just does nothing. Say so on this screen and on your partner's, so nobody keeps pressing play.
+  var pnote = el('div', 'wx-banner wx-pnote');
+  var pnText = el('span', 'wx-btext');
+  var pnClose = el('button', 'wx-ghost', '✕'); pnClose.type = 'button';
+  pnote.appendChild(pnText); pnote.appendChild(pnClose);
+  stageEl.appendChild(pnote);
+  pnClose.addEventListener('click', function (e) { e.stopPropagation(); pnote.classList.remove('wx-on'); });
+  var lastProblem = null;
+  function devName() { return isIOS ? (/iPad/.test(ua) ? 'iPad' : 'iPhone') : (coarse ? 'phone' : 'browser'); }
+  function problem(text, tell) {
+    if (lastProblem === text) { return; }
+    lastProblem = text;
+    pnText.textContent = text; pnote.classList.add('wx-on');
+    setIosAlert(text);
+    if (tell) { WT.send({ type: 'wx-cantplay', text: text, dev: devName(), file: curFile ? curFile.name : '' }); }
+  }
+  function clearProblem() { if (lastProblem) { lastProblem = null; pnote.classList.remove('wx-on'); setIosAlert(null); } }
+  function fileExt() { var n = curFile ? curFile.name : ''; var m = /\.([a-z0-9]{2,5})$/i.exec(n); return m ? m[1].toLowerCase() : ''; }
+  function cantPlayText(why) {
+    var ext = fileExt();
+    var fmt = ext ? ext.toUpperCase() + ' file' : 'file';
+    return 'This ' + devName() + ' can\'t play this ' + fmt + (why ? ' (' + why + ')' : '') +
+      (/^(mp4|m4v|mov)$/.test(ext) ? '. Its video or sound inside uses a format this device doesn\'t support: try another copy (H.264 video + AAC sound plays everywhere)'
+        : '. Use an MP4 version of the movie' + (isIOS ? ' (H.264/AAC plays on every iPhone)' : '')) + (isIOS ? ', or watch on a laptop.' : '.');
+  }
+  ['file', 'file2'].forEach(function (id) { var i = $(id); if (i) { i.addEventListener('change', function () {
+    clearProblem();
+    if (isIOS && /^(mkv|avi|wmv|flv)$/.test(fileExt())) { setTimeout(function () { problem(cantPlayText(), true); }, 400); }
+  }); } });
+  video.addEventListener('error', function () {
+    if (!localVideo() && !video.src) { return; }
+    var c = video.error && video.error.code;
+    if (c === 1) { return; } // aborted (picked another file)
+    problem(cantPlayText(c === 3 ? 'it failed while decoding' : c === 2 ? 'the file couldn\'t be read' : 'format not supported'), true);
+  });
+  // play() failing for any reason other than "needs a tap" (which "Tap to sync ▶" handles).
+  var nativePlay = video.play;
+  video.play = function () {
+    var p = nativePlay.apply(video, arguments);
+    if (p && p.catch) {
+      p.catch(function (e) {
+        var n = e && e.name;
+        if (n === 'NotAllowedError' || n === 'AbortError') { return; }
+        problem(cantPlayText(n === 'NotSupportedError' ? 'format not supported' : (e && e.message) || n), true);
+      });
+    }
+    return p;
+  };
+  // Sound but no picture (video codec unsupported): the size stays 0 after the metadata loaded.
+  video.addEventListener('loadedmetadata', function () {
+    setTimeout(function () {
+      if (localVideo() && video.readyState >= 1 && !video.videoWidth && !video.error) { problem(cantPlayText('its video format isn\'t supported, only the sound would play'), true); }
+    }, 1500);
+  });
+  // Pressed play but nothing moves for a while.
+  var stuck = { t: -1, since: 0 };
+  setInterval(function () {
+    if (!localVideo() || video.paused || video.error) { stuck.since = 0; return; }
+    var t = video.currentTime;
+    if (Math.abs(t - stuck.t) > 0.05) { stuck.t = t; stuck.since = Date.now(); if (lastProblem && /still loading/.test(lastProblem)) { clearProblem(); } return; }
+    if (!stuck.since) { stuck.since = Date.now(); return; }
+    if (Date.now() - stuck.since > 8000 && video.currentTime < 1 && video.readyState < 3) {
+      problem('The movie isn\'t starting on this ' + devName() + ' (still loading after 8 s). If it stays like this, this ' + fileExt().toUpperCase() + ' file probably isn\'t supported here: try an MP4 version.', true);
+    }
+  }, 1000);
+
   // ---------------------------------------------------------------- messages from your partner
   var pendingPartnerSubs = null;
   window.WTX = {
@@ -645,6 +714,15 @@
     onMessage: function (msg) {
       if (msg.from || msg.type === 'wx-alive') { if (msg.type === 'wx-alive' || conn.armed) { partnerBack(); } }
       switch (msg.type) {
+        case 'wx-cantplay':
+          if (typeof msg.text === 'string') {
+            var who = msg.fromName || partner();
+            var t = who + '\'s ' + (msg.dev || 'device') + ' can\'t play ' + (msg.file ? '"' + msg.file + '"' : 'this movie') + ': ' +
+              msg.text.replace(/^This [^ ]+ /, 'it ');
+            pnText.textContent = t.slice(0, 300); pnote.classList.add('wx-on');
+            clearTimeout(pnote._t); pnote._t = setTimeout(function () { pnote.classList.remove('wx-on'); }, 30000);
+          }
+          break;
         case 'wx-need-subs':
           if (lastSubText && cues.length) { WT.send({ type: 'wx-subs', name: subName, text: lastSubText, offset: offsetMs }); }
           break;
