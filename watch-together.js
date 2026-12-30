@@ -801,6 +801,10 @@ const PAGE = `<!DOCTYPE html>
     $('room').value = decodeURIComponent(location.hash.slice(1));
   }
 
+  // This page's own id, plus one per device: rejoining from the same phone (e.g. Snapchat's in-app
+  // browser left the first page running) replaces the old copy instead of finding the room "full".
+  var PAGE_ID = Math.random().toString(36).slice(2, 12);
+  var DEVICE_ID = (function () { try { var d = localStorage.getItem('wt_device'); if (!d) { d = Math.random().toString(36).slice(2, 12); localStorage.setItem('wt_device', d); } return d; } catch (e) { return ''; } })();
   var state = {
     ws: null, pc: null, localStream: null,
     room: '', name: 'Partner', myId: '', initiator: false,
@@ -866,7 +870,7 @@ const PAGE = `<!DOCTYPE html>
     state.ws = ws;
 
     ws.addEventListener('open', function () {
-      send({ type: 'join', room: state.room, name: state.name });
+      send({ type: 'join', room: state.room, name: state.name, pageId: PAGE_ID, deviceId: DEVICE_ID });
       pingLoop();
     });
 
@@ -877,6 +881,7 @@ const PAGE = `<!DOCTYPE html>
     });
 
     ws.addEventListener('close', function () {
+      if (state.replaced) { return; } // opened again elsewhere: that copy is the live one now
       setStatus(false, 'Reconnecting…');
       setTimeout(openSocket, 1500);
     });
@@ -922,6 +927,15 @@ const PAGE = `<!DOCTYPE html>
         onAlone();
         break;
 
+      case 'replaced':
+        // You opened the link again (another tab/window, or Snapchat reopened it): that one takes over.
+        state.replaced = true;
+        try { if (media && !media.isPaused()) { media.pause(); } } catch (e) {}
+        try { if (state.pc) { state.pc.close(); } } catch (e) {}
+        try { if (state.localStream) { state.localStream.getTracks().forEach(function (t) { t.stop(); }); } } catch (e) {}
+        setStatus(false, 'Opened again in another window — this copy has stopped');
+        break;
+
       case 'full':
         // A stale connection from an earlier session can make the room look
         // full even though it's really just the two of you. This used to be
@@ -929,7 +943,7 @@ const PAGE = `<!DOCTYPE html>
         // looking stuck with no explanation.
         setStatus(false, 'That room looks full — retrying…');
         clearTimeout(state.rejoinTimer);
-        state.rejoinTimer = setTimeout(function () { send({ type: 'join', room: state.room, name: state.name }); }, 5000);
+        state.rejoinTimer = setTimeout(function () { send({ type: 'join', room: state.room, name: state.name, pageId: PAGE_ID, deviceId: DEVICE_ID }); }, 5000);
         break;
 
       case 'pong': {
@@ -2094,12 +2108,30 @@ wss.on('connection', (ws) => {
       for (const peer of set) {
         if (peer.lastSeen && Date.now() - peer.lastSeen > 20000) { set.delete(peer); peer.terminate(); }
       }
+      // The same person opening the link again (the first page still running in the background, e.g.
+      // Snapchat's in-app browser after "cancel"): the new page takes over instead of finding the room full.
+      const joinName = (msg.name || 'Partner').slice(0, 40);
+      if (set.size >= 2 && !set.has(ws) && msg.pageId) {
+        for (const peer of set) {
+          const sameDevice = msg.deviceId && peer.deviceId === msg.deviceId;
+          const sameName = joinName !== 'Partner' && peer.name === joinName;
+          if ((sameDevice || sameName) && peer.pageId !== msg.pageId) {
+            set.delete(peer);
+            peer.room = null; // its 'close' must not tell the partner someone left: they're coming right back
+            try { peer.send(JSON.stringify({ type: 'replaced' })); } catch (e) {}
+            setTimeout(() => { try { peer.terminate(); } catch (e) {} }, 300);
+            break;
+          }
+        }
+      }
       if (set.size >= 2 && !set.has(ws)) {
         ws.send(JSON.stringify({ type: 'full' }));
         return;
       }
       ws.room = room;
-      ws.name = (msg.name || 'Partner').slice(0, 40);
+      ws.name = joinName;
+      ws.pageId = msg.pageId ? String(msg.pageId).slice(0, 20) : null;
+      ws.deviceId = msg.deviceId ? String(msg.deviceId).slice(0, 20) : null;
       const initiator = set.size === 0;     // first in the room drives the call
       let peerName = null;
       for (const peer of set) { peerName = peer.name; } // at most one existing peer
