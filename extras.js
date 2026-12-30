@@ -121,6 +121,50 @@
     '#remoteWrap video{object-fit:contain;background:#000;}' +
     '#tap{z-index:20;}' +
     '.wx-camsize{position:absolute;top:6px;left:6px;z-index:3;width:30px;height:30px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:15px;line-height:30px;padding:0;cursor:pointer;}' +
+    /* ---------- phone layout (phones only; laptops unchanged) ---------- */
+    'html.wx-phone .dock{display:none !important;}' +
+    'html.wx-phone .themeToggle{display:none !important;}' +
+    'html.wx-phone .stage:not(.wx-pfs){place-items:start center;align-content:start;padding:8px;}' +
+    'html.wx-phone .stage.wx-pfs .warnBar{top:58px;left:max(8px,env(safe-area-inset-left));right:auto;max-width:62%;border-radius:12px;font-size:12px;padding:6px 10px;border:1px solid rgba(232,127,149,.45);background:rgba(40,20,30,.88);}' +
+    'html.wx-phone .titleCard{display:none !important;}' +
+    'html.wx-phone .warnBar{font-size:12px;padding:6px 10px;line-height:1.3;}' +
+    'html.wx-phone .stage:not(.wx-pfs) > .wx-mbar{position:static;justify-content:center;margin:10px auto 0;opacity:1 !important;pointer-events:auto !important;}' +
+    '#remoteWrap.wx-camoff{aspect-ratio:1 !important;width:96px !important;}' +
+    'html.wx-phone #remoteWrap.wx-camoff{width:72px !important;}' +
+    '#remoteWrap.wx-camoff .wx-camsize{display:none;}' +
+    'html.wx-phone .topbar .invite,html.wx-phone .together{display:none !important;}' +
+    'html.wx-phone .topbar{padding:8px 12px;gap:10px;}' +
+    'html.wx-phone #localWrap{display:none;}' +
+    'html.wx-phone.wx-selfview #localWrap,html.wx-phone .stage.wx-selfflash #localWrap{display:block;}' +
+    'html.wx-phone .stage.wx-pfs .fsBar{display:none !important;}' +
+    'html.wx-phone .stage.wx-pfs{touch-action:manipulation;}' +
+    '.wx-mbar{position:absolute;top:8px;left:max(8px,env(safe-area-inset-left));z-index:8;display:flex;gap:8px;transition:opacity .35s ease;}' +
+    '.stage.wx-ui-off:not(.wx-nomovie) .wx-mbar{opacity:0;pointer-events:none;}' +
+    '.wx-mbtn{position:relative;width:42px;height:42px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:19px;line-height:42px;padding:0;text-align:center;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);}' +
+    '.wx-mbtn.wx-off{background:rgba(150,28,28,.75);}' +
+    '.wx-mbadge{position:absolute;top:-3px;right:-3px;min-width:17px;height:17px;padding:0 4px;border-radius:9px;background:var(--rose);color:#2a1a06;font-size:10px;font-weight:700;line-height:17px;font-family:system-ui,sans-serif;}' +
+    '.wx-mbar .wx-fsbtn{position:static;width:42px;height:42px;line-height:42px;font-size:20px;}' +
+    'html.wx-phone .stage.wx-pfs .wx-bar{bottom:0;padding-left:max(12px,env(safe-area-inset-left));padding-right:max(12px,env(safe-area-inset-right));padding-bottom:max(10px,env(safe-area-inset-bottom));}' +
+    'html.wx-phone .stage.wx-pfs .wx-layer{bottom:56px;}' +
+    'html.wx-phone .stage.wx-pfs:not(.wx-ui-off) .screen.wx-hasbar .wx-sub{bottom:60px;}' +
+    'html.wx-phone .stage.wx-pfs .wx-msgpop{bottom:64px;left:max(14px,env(safe-area-inset-left));}' +
+    'html.wx-phone .stage.wx-pfs .calls{right:max(10px,env(safe-area-inset-right));}' +
+    'html.wx-phone .stage.wx-pfs .chatPanel{right:max(10px,env(safe-area-inset-right));bottom:10px;}' +
+    'html.wx-phone #remoteWrap{border-radius:16px;}' +
+    'html.wx-phone .wx-camsize{width:26px;height:26px;line-height:26px;font-size:13px;}' +
+    '@media (max-width:620px){html.wx-phone .middle > .chatPanel{top:49% !important;border-radius:18px 18px 0 0;}}' +
+    '.wx-quick{display:none;gap:6px;padding:8px 12px 0;overflow-x:auto;}' +
+    'html.wx-phone .wx-quick{display:flex;}' +
+    '.wx-quick button{flex:none;border:1px solid var(--line);background:var(--panel-2);border-radius:100px;padding:6px 10px;font-size:18px;}' +
+    '.wx-sheet{position:absolute;inset:0;z-index:35;display:none;background:rgba(0,0,0,.45);}' +
+    '.wx-sheet.wx-on{display:block;}' +
+    '.wx-sheet-in{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:min(560px,100%);max-height:86%;overflow-y:auto;background:rgba(21,18,29,.97);border:1px solid var(--line);border-bottom:0;border-radius:20px 20px 0 0;padding:10px 14px max(14px,env(safe-area-inset-bottom));color:var(--ink);}' +
+    '.wx-sheet-grab{width:40px;height:4px;border-radius:2px;background:rgba(255,255,255,.25);margin:0 auto 10px;}' +
+    '.wx-sheet-reacts{display:flex;justify-content:space-around;margin:0 0 12px;}' +
+    '.wx-sheet-reacts button{border:0;background:none;font-size:28px;padding:4px 6px;}' +
+    '.wx-sheet-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;}' +
+    '.wx-tile{display:flex;flex-direction:column;align-items:center;gap:5px;border:1px solid var(--line);background:var(--panel-2);color:var(--ink);border-radius:14px;padding:10px 4px;font-size:11.5px;line-height:1.2;text-align:center;}' +
+    '.wx-tile b{font-size:22px;font-weight:400;line-height:1;}' +
     '.wx-pnote{top:auto;bottom:70px;background:rgba(150,90,10,.95);font-size:14px;line-height:1.4;}' +
     '.wx-banner button{border:0;border-radius:100px;padding:6px 12px;font:inherit;font-size:13px;background:#fff;color:#7a1414;cursor:pointer;}' +
     '.wx-banner button.wx-ghost{background:transparent;color:#fff;padding:6px 8px;}' +
@@ -1558,8 +1602,22 @@
     if (window.innerWidth <= 620) { return [118, 150, 190, 230]; }
     return [176, 260, 360, 480];
   }
+  // "Camera off" only disables the picture (the other side still gets black frames), so each page
+  // says when its camera is on or off.
+  var peerCamOn = null, myCamSent = null;
+  function myCamOn() { var b = $('camBtn'); return !!(b && !b.classList.contains('off')); }
+  setInterval(function () { var on = myCamOn(); if (on !== myCamSent) { myCamSent = on; WT.send({ type: 'wx-cam', on: on }); } }, 800);
+  setInterval(function () { if (myCamSent !== null) { WT.send({ type: 'wx-cam', on: myCamSent }); } }, 10000);
+  function remoteCamOff() {
+    if (peerCamOn === false) { return true; }
+    var off = $('remoteOff'), s = remoteVid && remoteVid.srcObject;
+    var vt = s && s.getVideoTracks ? s.getVideoTracks().filter(function (t) { return t.readyState === 'live' && t.enabled && !t.muted; }) : [];
+    return (off && !off.classList.contains('hidden')) || !vt.length;
+  }
   function layoutCam() {
     if (!remoteWrap) { return; }
+    // Their camera is off: a small tile with their name instead of a big black box.
+    remoteWrap.classList.toggle('wx-camoff', remoteCamOff());
     var w = camWidths()[camLevel] || 360;
     var ar = (remoteVid && remoteVid.videoWidth && remoteVid.videoHeight) ? remoteVid.videoWidth / remoteVid.videoHeight : 4 / 3;
     // Tall pictures: keep the box from growing taller than ~60% of the screen.
@@ -1580,8 +1638,107 @@
     if (remoteVid) { ['resize', 'loadedmetadata'].forEach(function (ev) { remoteVid.addEventListener(ev, layoutCam); }); }
     window.addEventListener('resize', layoutCam);
     if (window.MutationObserver) { new MutationObserver(layoutCam).observe(stageEl, { attributes: true, attributeFilter: ['class'] }); }
-    setInterval(layoutCam, 3000);
+    setInterval(layoutCam, 1500);
     layoutCam();
+  }
+
+  // ================================================================ phone layout
+  // On phones: no rows of buttons. Sideways = the movie edge to edge; a tap shows ⟲ ▶ ⟳, the seek bar
+  // and one row of icons (✕ 🎙 📷 💬 ❤️ ⋯); everything else lives in the ⋯ sheet. Only your partner's
+  // camera shows (your own flashes up for a moment when you turn it on).
+  var phone = coarse && Math.min(screen.width || 9999, screen.height || 9999) <= 520;
+  if (phone) {
+    document.documentElement.classList.add('wx-phone');
+    if (load('wx_selfview', false)) { document.documentElement.classList.add('wx-selfview'); }
+    var mbar = el('div', 'wx-mbar');
+    var mk = function (txt, title, fn) {
+      var b = el('button', 'wx-mbtn', txt); b.type = 'button'; b.title = title;
+      b.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+      b.addEventListener('click', function (e) { e.stopPropagation(); fn(); showControls(); });
+      mbar.appendChild(b); return b;
+    };
+    var clickEl = function (id) { var x = $(id); if (x) { x.click(); } };
+    mbar.appendChild(fsBtn); // ⤢ / ✕ landscape
+    var micB = mk('🎙', 'Mic', function () { clickEl('micBtnFS'); });
+    var camB = mk('📷', 'Camera', function () { clickEl('camBtnFS'); });
+    var chatB = mk('💬', 'Chat', function () { clickEl('chatBtnFS'); });
+    var chatBadge = el('span', 'wx-mbadge'); chatBadge.style.display = 'none'; chatB.appendChild(chatBadge);
+    mk('❤️', 'Send a heart', function () { var r = document.querySelector('#reactsFS button[data-e="❤️"]') || document.querySelector('#reacts button[data-e="❤️"]'); if (r) { r.click(); } });
+    mk('⋯', 'More', function () { openSheet(true); });
+    screenEl.appendChild(mbar);
+    // Upright the movie is small: the icons sit in a strip under it instead of on top of it.
+    var placeMbar = function () {
+      var target = stageEl.classList.contains('wx-pfs') ? screenEl : stageEl;
+      if (mbar.parentNode !== target) {
+        if (target === stageEl) { stageEl.insertBefore(mbar, screenEl.nextSibling); } else { screenEl.appendChild(mbar); }
+      }
+    };
+    if (window.MutationObserver) { new MutationObserver(placeMbar).observe(stageEl, { attributes: true, attributeFilter: ['class'] }); }
+    placeMbar();
+
+    // Keep icons in step with the real buttons (mic/camera on or off, unread messages).
+    var camWasOn = false;
+    var syncIcons = function () {
+      var micOff = $('micBtnFS') && $('micBtnFS').classList.contains('off');
+      micB.textContent = micOff ? '🔇' : '🎙'; micB.classList.toggle('wx-off', !!micOff);
+      var camOn = $('camBtnFS') && !$('camBtnFS').classList.contains('off');
+      camB.classList.toggle('wx-off', !camOn); camB.title = camOn ? 'Camera on' : 'Camera off';
+      if (camOn && !camWasOn) { stageEl.classList.add('wx-selfflash'); setTimeout(function () { stageEl.classList.remove('wx-selfflash'); }, 4000); }
+      camWasOn = camOn;
+      var b = $('chatBadgeFS'), n = b && !b.classList.contains('hidden') ? b.textContent : '';
+      chatBadge.textContent = n; chatBadge.style.display = n ? '' : 'none';
+      stageEl.classList.toggle('wx-nomovie', !localVideo());
+    };
+    setInterval(syncIcons, 600); syncIcons();
+
+    // ⋯ sheet
+    var sheet = el('div', 'wx-sheet'), sin = el('div', 'wx-sheet-in');
+    sheet.appendChild(sin); stageEl.appendChild(sheet);
+    sheet.addEventListener('click', function (e) { if (e.target === sheet) { openSheet(false); } });
+    sheet.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+    var openSheet = function (on) { if (on) { buildSheet(); } sheet.classList.toggle('wx-on', on); panelOpen = on || !panel.classList.contains('wx-closed'); if (!on) { showControls(); } else { center.classList.remove('wx-hide'); } };
+    var buildSheet = function () {
+      sin.textContent = '';
+      sin.appendChild(el('div', 'wx-sheet-grab'));
+      var rr = el('div', 'wx-sheet-reacts');
+      ['❤️', '😂', '😮', '😍', '🥹', '👏'].forEach(function (em) {
+        var b = el('button', null, em); b.type = 'button';
+        b.addEventListener('click', function () { var r = document.querySelector('#reactsFS button[data-e="' + em + '"]') || document.querySelector('#reacts button[data-e="' + em + '"]'); if (r) { r.click(); } openSheet(false); });
+        rr.appendChild(b);
+      });
+      sin.appendChild(rr);
+      var grid = el('div', 'wx-sheet-grid');
+      var tile = function (icon, label, fn) {
+        var t = el('button', 'wx-tile'); t.type = 'button';
+        t.appendChild(el('b', null, icon)); t.appendChild(el('span', null, label));
+        t.addEventListener('click', function () { openSheet(false); fn(); });
+        grid.appendChild(t);
+      };
+      tile('🎬', 'Subtitles & speed', function () { openPanel(true); });
+      tile('☕', brb.me ? 'I\'m back' : 'Be right back', function () { setBrb(!brb.me); });
+      var callsHidden = $('calls') && $('calls').classList.contains('hidden');
+      tile(callsHidden ? '👀' : '🫥', callsHidden ? 'Show cameras' : 'Hide cameras', function () { clickEl('camsToggleFS'); });
+      var selfOn = document.documentElement.classList.contains('wx-selfview');
+      tile('🙋', selfOn ? 'Hide my camera' : 'Show my camera', function () { document.documentElement.classList.toggle('wx-selfview', !selfOn); store('wx_selfview', !selfOn); });
+      tile('⤢', 'Camera size', function () { var cb = document.querySelector('#remoteWrap .wx-camsize'); if (cb) { cb.click(); } });
+      tile('📁', 'Another movie', function () { clickEl('file2'); });
+      tile('▶️', 'YouTube', function () { clickEl('ytOpenBtn2'); });
+      tile('🔗', 'Invite link', function () { clickEl('inviteBtn'); toast('Invite link copied'); });
+      tile(document.getElementById('themeToggle') && $('themeToggle').textContent.indexOf('☀') >= 0 ? '☀️' : '🌙', 'Theme', function () { clickEl('themeToggle'); });
+      sin.appendChild(grid);
+    };
+
+    // Quick emoji replies above the chat box.
+    var form = $('chatForm');
+    if (form && form.parentNode) {
+      var quick = el('div', 'wx-quick');
+      ['😂', '❤️', '😮', '👍', '🙈', '😭'].forEach(function (em) {
+        var b = el('button', null, em); b.type = 'button';
+        b.addEventListener('click', function () { var i = $('chatInput'); i.value = em; if (form.requestSubmit) { form.requestSubmit(); } else { form.dispatchEvent(new Event('submit', { cancelable: true })); } });
+        quick.appendChild(b);
+      });
+      form.parentNode.insertBefore(quick, form);
+    }
   }
   // ================================================================ messages for the features above
   function moreOnMessage(msg) {
@@ -1592,6 +1749,11 @@
         if (chatVisible()) { setTimeout(markSeen, 50); }
         else { ding(); showPop((msg.fromName || partner()) + ': ' + String(msg.text || ''), false); }
         renderChatStatus();
+        break;
+      case 'wx-cam':
+        peerCamOn = !!msg.on;
+        if ($('remoteOff')) { $('remoteOff').classList.toggle('hidden', peerCamOn); }
+        layoutCam();
         break;
       case 'wx-chat-ack':
         if (msg.id) { (myMsgs[msg.id] = myMsgs[msg.id] || {}).delivered = true; renderReceipt(); }
@@ -1624,11 +1786,12 @@
         break;
       case 'joined':
       case 'peer-joined':
-        quietUntil = Date.now() + 3000; sentOpen = null;
+        quietUntil = Date.now() + 3000; sentOpen = null; myCamSent = null;
         setTimeout(function () { sendChatState(true); }, 1200);
         if (brb.me) { setTimeout(function () { WT.send({ type: 'wx-brb', on: true }); }, 1500); }
         break;
       case 'peer-left':
+        peerCamOn = null;
         peerChat.open = null; peerChat.typingUntil = 0; brb.peer = false; renderBrb(); renderChatStatus();
         break;
     }
