@@ -98,6 +98,25 @@
     '.wx-bdot{width:10px;height:10px;border-radius:50%;background:#ffd24a;flex:none;animation:wxpulse 1s infinite;}' +
     '.wx-banner.wx-ok .wx-bdot{background:#9dffb0;animation:none;}' +
     '@keyframes wxpulse{50%{opacity:.25;}}' +
+    '.tap:not(.hidden) ~ .wx-center,.tap:not(.hidden) ~ .wx-layer{display:none !important;}' +
+    '.wx-fsbtn{position:absolute;top:10px;left:10px;z-index:7;width:44px;height:44px;border-radius:50%;border:0;background:rgba(0,0,0,.5);color:#fff;font-size:22px;line-height:44px;transition:opacity .35s ease;}' +
+    '.wx-center.wx-hide ~ .wx-fsbtn{opacity:0;pointer-events:none;}' +
+    'html.wx-pfs-on,html.wx-pfs-on body{overflow:hidden;}' +
+    '.stage.wx-pfs{position:fixed !important;left:0;top:0;z-index:9000;margin:0 !important;padding:0 !important;max-width:none !important;border-radius:0 !important;background:#000;box-shadow:none;}' +
+    '.stage.wx-pfs .screen{max-width:none;width:100%;height:100%;aspect-ratio:unset;border-radius:0;border:none;}' +
+    '.stage.wx-pfs .fsBar{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;max-width:94%;overflow-x:auto;-webkit-overflow-scrolling:touch;position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:26;background:rgba(21,18,29,.6);border:1px solid var(--line);padding:5px 8px;border-radius:14px;transition:opacity .35s ease;}' +
+    '.stage.wx-pfs .fsBar > *{flex:none;}' +
+    '.stage.wx-pfs .fsBar .reacts{display:flex;flex-wrap:nowrap;}' +
+    '.stage.wx-pfs.wx-ui-off .fsBar{opacity:0;pointer-events:none;}' +
+    '.stage.wx-pfs:not(.wx-ui-off) .wx-sub{bottom:64px;}' +
+    '.stage.wx-pfs .fsBar .ctrl,.stage.wx-pfs .fsBar .invite{font-size:12px;padding:6px 10px;}' +
+    '.stage.wx-pfs .fsBar .reacts button{font-size:16px;padding:2px 4px;}' +
+    '.stage.wx-pfs #ytOpenBtnFS{display:none;}' +
+    '.stage.wx-pfs .chatPanel{position:absolute;top:10px;right:10px;bottom:60px;width:300px;max-width:70%;z-index:25;background:rgba(21,18,29,.72);backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:16px;overflow:hidden;transition:transform .3s ease,opacity .3s ease;}' +
+    '.stage.wx-pfs .chatPanel.closed{width:300px;transform:translateX(120%);opacity:0;pointer-events:none;}' +
+    '.stage.wx-pfs .calls{position:absolute;right:10px;bottom:auto;top:10px;z-index:8;}' +
+    '.stage.wx-pfs .cam{width:110px;}' +
+    '.stage.wx-pfs .wx-layer{bottom:56px;}' +
     '.wx-input{flex:1 1 160px;min-width:0;border:1px solid var(--line);background:var(--panel-2);color:var(--ink);border-radius:10px;padding:8px 10px;font-size:16px;}' +
     '.wx-note{color:var(--muted);font-size:12px;line-height:1.5;margin:6px 0 0;}' +
     '.wx-offset{font-family:var(--serif);font-size:20px;color:var(--lamp-soft);min-width:70px;}' +
@@ -116,6 +135,8 @@
   var layer = el('div', 'wx-layer');
   var subBox = el('div', 'wx-sub wx-s1');
   var center = el('div', 'wx-center wx-hide');
+  // The landscape-mode bar fades together with these controls.
+  if (window.MutationObserver) { new MutationObserver(function () { stageEl.classList.toggle('wx-ui-off', center.classList.contains('wx-hide')); }).observe(center, { attributes: true, attributeFilter: ['class'] }); }
   var back = el('button', 'wx-cbtn'); back.type = 'button'; back.innerHTML = '⟲<small>10</small>'; back.title = 'Back 10 seconds';
   var playBtn = el('button', 'wx-cbtn wx-big', '▶'); playBtn.type = 'button'; playBtn.title = 'Play / pause';
   var fwd = el('button', 'wx-cbtn'); fwd.type = 'button'; fwd.innerHTML = '⟳<small>10</small>'; fwd.title = 'Forward 10 seconds';
@@ -172,6 +193,9 @@
     if (m.kind === 'youtube' && WT.sendControl) { WT.sendControl('seek'); }
   }
   function togglePlay() {
+    // iPhone blocked starting by itself and shows the page's "Tap to sync ▶": that's the button that works.
+    var tapEl = $('tap');
+    if (tapEl && !tapEl.classList.contains('hidden')) { $('tapBtn').click(); return; }
     var m = media();
     if (!m || !m.isReady()) { return; }
     if (m.isPaused()) { var p = m.play(); if (p && p.catch) { p.catch(function () {}); } } else { m.pause(); }
@@ -194,10 +218,73 @@
     bubbleTimer = setTimeout(function () { b.classList.remove('wx-on'); bubbleTotal = 0; bubbleSide = 0; }, 800);
   }
   var lastTapAt = 0, lastTapSide = 0, singleTimer = null, streakUntil = 0;
+  // ---------------------------------------------------------------- phone landscape mode
+  // iPhones can't make the page fullscreen (only the bare video, without cams), and with rotation
+  // lock on nothing turns. So on touch screens: turning the phone sideways fills the screen with the
+  // movie + cams + controls, and the ⤢ button does it even while held upright (rotates the view).
+  var pfs = { on: false, manual: false };
+  var fsBtn = el('button', 'wx-fsbtn', '⤢'); fsBtn.type = 'button'; fsBtn.title = 'Landscape';
+  if (coarse) { screenEl.appendChild(fsBtn); }
+  function realFsOk() { return !isIOS && !!(stageEl.requestFullscreen || stageEl.webkitRequestFullscreen); }
+  function layoutPfs() {
+    if (!pfs.on) { return; }
+    var w = window.innerWidth, h = window.innerHeight, rot = pfs.manual && h > w;
+    stageEl.classList.toggle('wx-rot', rot);
+    stageEl.style.width = (rot ? h : w) + 'px';
+    stageEl.style.height = (rot ? w : h) + 'px';
+    stageEl.style.transformOrigin = 'top left';
+    stageEl.style.transform = rot ? 'translateX(' + w + 'px) rotate(90deg)' : '';
+  }
+  function setPfs(on, manual) {
+    pfs.on = on; pfs.manual = !!manual;
+    stageEl.classList.toggle('wx-pfs', on);
+    // Chat floats over the movie here, like in laptop fullscreen.
+    var chat = $('chatPanel'), middle = document.querySelector('.middle');
+    if (chat && middle) {
+      if (on && chat.parentElement !== stageEl) { stageEl.appendChild(chat); }
+      if (!on && chat.parentElement === stageEl && !(document.fullscreenElement || document.webkitFullscreenElement)) { middle.appendChild(chat); }
+    }
+    document.documentElement.classList.toggle('wx-pfs-on', on);
+    if (!on) { ['width', 'height', 'transform', 'transformOrigin'].forEach(function (k) { stageEl.style[k] = ''; }); stageEl.classList.remove('wx-rot'); }
+    else { window.scrollTo(0, 0); layoutPfs(); }
+    fsBtn.textContent = on ? '✕' : '⤢';
+    showControls();
+  }
+  fsBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (pfs.on) { setPfs(false); return; }
+    if (realFsOk()) {
+      var req = stageEl.requestFullscreen || stageEl.webkitRequestFullscreen;
+      try {
+        var p = req.call(stageEl);
+        var lock = function () { try { if (screen.orientation && screen.orientation.lock) { screen.orientation.lock('landscape').catch(function () {}); } } catch (x) {} };
+        if (p && p.then) { p.then(lock).catch(function () { setPfs(true, true); }); } else { lock(); }
+        return;
+      } catch (x) {}
+    }
+    setPfs(true, true);
+  });
+  function onTurn() {
+    var landscape = window.innerWidth > window.innerHeight;
+    var hasMovie = media() && media().isReady();
+    if (coarse && landscape && hasMovie && !pfs.on && !(document.fullscreenElement || document.webkitFullscreenElement)) { setPfs(true, false); return; }
+    if (pfs.on && !pfs.manual && !landscape) { setPfs(false); return; }
+    if (pfs.on && pfs.manual && landscape) { pfs.manual = false; } // turned the phone for real: no need to rotate the view
+    layoutPfs();
+  }
+  window.addEventListener('resize', function () { setTimeout(onTurn, 60); });
+  window.addEventListener('orientationchange', function () { setTimeout(onTurn, 250); });
+  video.addEventListener('loadedmetadata', function () { setTimeout(onTurn, 300); });
+  // In the rotated view the movie's left side is the top of the screen.
+  function tapSide(e, r) {
+    if (stageEl.classList.contains('wx-rot')) { return (e.clientY - r.top) < r.height / 2 ? -1 : 1; }
+    return (e.clientX - r.left) < r.width / 2 ? -1 : 1;
+  }
+
   layer.addEventListener('pointerup', function (e) {
     if (e.button && e.button !== 0) { return; }
     var r = layer.getBoundingClientRect();
-    var side = (e.clientX - r.left) < r.width / 2 ? -1 : 1;
+    var side = tapSide(e, r);
     var now = Date.now();
     var isDouble = (now - lastTapAt < 320 && side === lastTapSide) || (now < streakUntil && side === bubbleSide);
     lastTapAt = now; lastTapSide = side;

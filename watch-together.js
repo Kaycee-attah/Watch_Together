@@ -750,16 +750,22 @@ const PAGE = `<!DOCTYPE html>
   function $(id) { return document.getElementById(id); }
   var ICE = {
     iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      // Free public TURN relay (Open Relay Project) — kicks in only when a direct
-      // peer-to-peer connection isn't possible (e.g. one of you is behind carrier-
-      // grade NAT or a strict router). Fine for occasional personal use; swap in
-      // your own TURN server if it ever feels slow or unavailable.
-      { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-      { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+      { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }
+      // A TURN relay (needed when one of you is on a work/mobile network that blocks direct
+      // connections) is added at runtime from /wx/turn: short-lived Cloudflare credentials made
+      // by the relay worker, so no secret lives in this page, in git or on Render.
+      // (The old free Open Relay servers were shut down: openrelay.metered.ca → 192.0.2.1.)
     ]
   };
+  var turnServers = [];
+  function loadTurn() {
+    return fetch('/wx/turn', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (j && j.iceServers && j.iceServers.length) { turnServers = j.iceServers; } })
+      .catch(function () {});
+  }
+  var turnReady = loadTurn();
+  setInterval(loadTurn, 6 * 3600 * 1000); // credentials last 12 h
 
   // Consistent-looking emoji across Windows/Mac/mobile instead of each OS's own font.
   var TWEMOJI_OPTS = { base: 'https://cdn.jsdelivr.net/npm/twemoji@14.0.2/assets/', folder: 'svg', ext: '.svg' };
@@ -894,7 +900,7 @@ const PAGE = `<!DOCTYPE html>
         state.myId = msg.id;
         state.initiator = msg.initiator;
         if (msg.peerName) { state.peerName = msg.peerName; updateRemoteTag(); }
-        if (msg.peers >= 2) { onBothHere(); }
+        if (msg.peers >= 2) { resetPeer(); onBothHere(); } // the one already here will call us
         break;
 
       case 'presence':
@@ -905,7 +911,11 @@ const PAGE = `<!DOCTYPE html>
         // Someone just arrived. The first person present drives the call
         // and shares the current playback position.
         if (msg.name) { state.peerName = msg.name; updateRemoteTag(); }
-        if (state.initiator) { makeOffer(); sendSnapshot(); }
+        // We were here first, so we lead: start a fresh call and share where the movie is.
+        // (Before, only whoever opened the room first ever called, so if they refreshed, nobody did.)
+        state.initiator = true;
+        turnReady.then(function () { resetPeer(); makeOffer(); });
+        sendSnapshot();
         break;
 
       case 'peer-left':
@@ -934,16 +944,21 @@ const PAGE = `<!DOCTYPE html>
 
       // ---- WebRTC ----
       case 'offer':
+        if (state.pc.remoteDescription || state.pc.signalingState !== 'stable') { resetPeer(); }
+        state.initiator = false;
         state.pc.setRemoteDescription(msg.sdp)
-          .then(function () { return state.pc.createAnswer(); })
+          .then(function () { flushIce(); return state.pc.createAnswer(); })
           .then(function (a) { return state.pc.setLocalDescription(a); })
           .then(function () { send({ type: 'answer', sdp: state.pc.localDescription }); });
         break;
       case 'answer':
-        state.pc.setRemoteDescription(msg.sdp);
+        if (state.pc.signalingState === 'have-local-offer') { state.pc.setRemoteDescription(msg.sdp).then(flushIce).catch(function () {}); }
         break;
       case 'ice':
-        if (msg.candidate) { state.pc.addIceCandidate(msg.candidate).catch(function () {}); }
+        // Candidates can arrive before the offer/answer is applied; keep them instead of dropping them.
+        if (!msg.candidate) { break; }
+        if (state.pc.remoteDescription) { state.pc.addIceCandidate(msg.candidate).catch(function () {}); }
+        else { state.pendingIce.push(msg.candidate); }
         break;
 
       // ---- playback ----
@@ -970,8 +985,26 @@ const PAGE = `<!DOCTYPE html>
   //  PEER CONNECTION
   // ===================================================================
   function setupPeer() {
-    var pc = new RTCPeerConnection(ICE);
+    var pc = new RTCPeerConnection({ iceServers: ICE.iceServers.concat(turnServers) });
     state.pc = pc;
+    state.pendingIce = [];
+    pc.oniceconnectionstatechange = function () {
+      if (state.pc !== pc) { return; }
+      var st = pc.iceConnectionState;
+      clearTimeout(state.iceTimer);
+      if (st === 'connected' || st === 'completed') { state.callFails = 0; updateRemoteTag(); return; }
+      if (st === 'failed' || st === 'disconnected') {
+        // Give a blip a few seconds, then start the call over (the one who was here first does it).
+        state.iceTimer = setTimeout(function () {
+          if (state.pc !== pc || !state.connected) { return; }
+          state.callFails = (state.callFails || 0) + 1;
+          if (state.callFails >= 2 && !turnServers.length) {
+            $('remoteTag').textContent = (state.peerName || 'Partner') + ' · call blocked by the network';
+          }
+          if (state.initiator && state.callFails <= 6) { loadTurn().then(function () { resetPeer(); makeOffer(); }); }
+        }, st === 'failed' ? 1500 : 6000);
+      }
+    };
     if (state.localStream) {
       state.localStream.getTracks().forEach(function (t) { pc.addTrack(t, state.localStream); });
     }
@@ -991,6 +1024,21 @@ const PAGE = `<!DOCTYPE html>
         vt.onunmute = function () { showRemoteVideo(true); };
       }
     };
+  }
+
+  // A fresh call connection: after a refresh/reconnect on either side the old one is dead, and
+  // re-using it made the camera and mic never come back.
+  function resetPeer() {
+    var old = state.pc;
+    if (old) {
+      old.ontrack = null; old.onicecandidate = null; old.oniceconnectionstatechange = null;
+      try { old.close(); } catch (e) {}
+    }
+    setupPeer();
+  }
+  function flushIce() {
+    var q = state.pendingIce || []; state.pendingIce = [];
+    q.forEach(function (c) { state.pc.addIceCandidate(c).catch(function () {}); });
   }
 
   function makeOffer() {
@@ -1072,9 +1120,10 @@ const PAGE = `<!DOCTYPE html>
     send({ type: 'control', kind: media.isPaused() ? 'pause' : 'play', mediaTime: media.getTime(), at: syncedNow() });
   }
 
+  function sharedRate() { return (media.kind === 'video' && window.WTX && window.WTX.baseRate) ? window.WTX.baseRate() : 1; }
   function applyControl(msg) {
     if (!media.isReady()) { return; }
-    var delay = Math.max(0, (syncedNow() - msg.at) / 1000);
+    var delay = Math.max(0, (syncedNow() - msg.at) / 1000) * sharedRate();
     withRemote(function () {
       if (msg.kind === 'play') {
         remoteSetTime(msg.mediaTime + delay);
@@ -1100,7 +1149,7 @@ const PAGE = `<!DOCTYPE html>
   function applyDrift(msg) {
     if (state.initiator || media.isPaused() || !media.isReady()) { return; }
     var delay = (syncedNow() - msg.at) / 1000;
-    var target = msg.mediaTime + delay;
+    var target = msg.mediaTime + delay * sharedRate(); // at 1.5× the movie moves 1.5 s per second of delay
     var drift = target - media.getTime();
     var mag = Math.abs(drift);
     if (media.kind === 'youtube') {
@@ -1980,6 +2029,10 @@ const server = http.createServer((req, res) => {
     subsProxy(path, new URL(req.url, 'http://x').searchParams, req.headers)
       .then((r) => { res.writeHead(r.status, r.headers); res.end(r.body); })
       .catch(() => { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Couldn\'t reach OpenSubtitles. Try again in a moment.' })); });
+  } else if (path === '/wx/turn') {
+    // The Cloudflare relay answers this itself when it has TURN credentials; this is the fallback.
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end('{"iceServers":[]}');
   } else if (path === '/health') {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('ok');

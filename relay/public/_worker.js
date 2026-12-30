@@ -17,6 +17,13 @@ export default {
     const UPSTREAM = env.UPSTREAM || DEFAULT_UPSTREAM
     const target = UPSTREAM + url.pathname + url.search
 
+    // Call relay (TURN) for the camera/mic when a direct connection is blocked (work and mobile
+    // networks). Short-lived credentials from Cloudflare Realtime TURN; the key lives only in this
+    // Pages project's secrets (TURN_KEY_ID, TURN_KEY_API_TOKEN), never in git or on Render.
+    if (url.pathname === '/wx/turn' && env.TURN_KEY_ID && env.TURN_KEY_API_TOKEN) {
+      return turnCredentials(env)
+    }
+
     // WebSocket: hand the upgrade straight through; Cloudflare pipes both ways.
     if ((request.headers.get('upgrade') || '').toLowerCase() === 'websocket') {
       return fetch(new Request(target, request))
@@ -50,4 +57,27 @@ export default {
     out.set('x-served-by', 'watch-together-relay')
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers: out })
   },
+}
+
+let turnCache = null // { body, until }
+async function turnCredentials(env) {
+  const json = (body, status) => new Response(body, { status: status || 200, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+  if (turnCache && Date.now() < turnCache.until) return json(turnCache.body)
+  try {
+    const r = await fetch('https://rtc.live.cloudflare.com/v1/turn/keys/' + env.TURN_KEY_ID + '/credentials/generate-ice-servers', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + env.TURN_KEY_API_TOKEN, 'content-type': 'application/json' },
+      body: JSON.stringify({ ttl: 43200 }),
+    })
+    if (!r.ok) return json('{"iceServers":[]}')
+    const j = await r.json()
+    let list = Array.isArray(j.iceServers) ? j.iceServers : (j.iceServers ? [j.iceServers] : [])
+    // Browsers time out on port 53, so leave those addresses out (Cloudflare's own advice).
+    list = list.map((s) => Object.assign({}, s, { urls: [].concat(s.urls).filter((u) => !/:53(\?|$)/.test(u)) })).filter((s) => s.urls.length)
+    const body = JSON.stringify({ iceServers: list })
+    turnCache = { body, until: Date.now() + 6 * 3600 * 1000 }
+    return json(body)
+  } catch {
+    return json('{"iceServers":[]}')
+  }
 }
