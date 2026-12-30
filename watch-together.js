@@ -1075,11 +1075,44 @@ const PAGE = `<!DOCTYPE html>
   var ytPlayer = null;
   var ytReady = false;
 
+  // iPhones can drop a jump made before the movie has really started: it seeks, then pressing play
+  // starts from 0:00 anyway. Remember where we meant to be and put it back if that happens
+  // (only the "snapped back to the start" case, so it never fights a real seek).
+  var wantTime = null; // { t, until }
+  function snappedToStart() {
+    return !!(wantTime && Date.now() < wantTime.until && wantTime.t > 5 && video.currentTime < Math.min(3, wantTime.t - 3));
+  }
+  // It happens while the file is still loading or right as playback starts, so only look then.
+  var playStartAt = 0, ownSeekUntil = 0;
+  function holdWantedTime(e) {
+    if (!wantTime) { return; }
+    if (Date.now() > wantTime.until) { wantTime = null; return; }
+    var loading = e.type === 'loadedmetadata' || e.type === 'loadeddata' || e.type === 'canplay';
+    var starting = Date.now() - playStartAt < 2000;
+    if (((loading && !wantTime.moved) || starting) && snappedToStart()) { ownSeekUntil = Date.now() + 500; try { video.currentTime = wantTime.t; } catch (x) {} return; }
+    // Playing on from the spot we wanted: done.
+    if (!video.paused && video.currentTime > wantTime.t + 1 && video.currentTime < wantTime.t + 10) { wantTime = null; }
+  }
+  video.addEventListener('play', function () { playStartAt = Date.now(); }, true);
+  ['loadedmetadata', 'loadeddata', 'canplay', 'play', 'playing', 'timeupdate'].forEach(function (ev) {
+    video.addEventListener(ev, holdWantedTime);
+  });
+  // Someone deliberately jumped somewhere else (not at the moment play starts): forget the old spot.
+  video.addEventListener('seeking', function () {
+    if (!wantTime || Date.now() < ownSeekUntil) { return; }
+    var w = wantTime, at = Date.now();
+    w.moved = true; // 'canplay' after this seek mustn't count as "still loading"
+    // Decide a moment later: the iPhone's snap-back comes with pressing play (just before or after).
+    setTimeout(function () {
+      if (wantTime === w && Math.abs(playStartAt - at) > 1500) { wantTime = null; }
+    }, 400);
+  });
+  video.addEventListener('emptied', function () { wantTime = null; });
   var nativeMedia = {
     kind: 'video',
     isReady: function () { return !!video.src; },
-    getTime: function () { return video.currentTime; },
-    setTime: function (t) { video.currentTime = t; },
+    getTime: function () { return (snappedToStart() && (Date.now() - playStartAt < 2000 || video.readyState < 2)) ? wantTime.t : video.currentTime; },
+    setTime: function (t) { wantTime = { t: t, until: Date.now() + 15000 }; ownSeekUntil = Date.now() + 500; try { video.currentTime = t; } catch (e) {} },
     isPaused: function () { return video.paused; },
     play: function () { return video.play(); },
     pause: function () { video.pause(); },

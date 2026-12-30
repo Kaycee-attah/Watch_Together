@@ -592,7 +592,9 @@
           setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { toast('No subtitles yet · 🎬 Movie → Auto subtitles: paste your OpenSubtitles key once to find them automatically'); } }, 4000);
         } else if (autoOn) {
           // Nothing yet: quietly look online once the movie is up (unless your partner shares some first).
-          setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { autoFind(f, false); } }, 3500);
+          // One of you looks (the one who opened the room); the other waits, so the daily downloads aren't spent twice.
+          var lead = !(WT.state && WT.state.connected) || WT.state.initiator;
+          setTimeout(function () { if (k1 === fileKey && !cues.length && !pendingPartnerSubs) { autoFind(f, false); } }, lead ? 3500 : 10000);
         }
       });
     }
@@ -1017,6 +1019,7 @@
       var attempt = function (i) {
         if (i >= tries.length) { setStatus('Couldn\'t download a subtitle. Try again later or load a file.'); return; }
         var pick = tries[i].r;
+        if (!manual && cues.length) { setStatus('Subtitles already on (shared by ' + partner() + ').'); return; }
         return apiGet(pick.id).then(function (got) {
           if (run !== autoRun || !localVideo()) { return; }
           if (cues.length && !manual) { setStatus('Subtitles already on. (Found one too: ' + pick.release + ')'); return; }
