@@ -116,6 +116,10 @@
     '.wx-brb{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:30;display:none;flex-direction:column;align-items:center;gap:14px;padding:22px 28px;border-radius:20px;background:rgba(21,18,29,.9);border:1px solid var(--line);color:var(--ink);font-size:17px;text-align:center;max-width:86%;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 20px 60px -20px rgba(0,0,0,.7);}' +
     '.wx-brb.wx-on{display:flex;}' +
     '.wx-brb button{border:none;border-radius:100px;padding:10px 20px;font-weight:600;font-size:15px;color:#2a1a06;background:linear-gradient(180deg,var(--lamp-soft),var(--lamp));}' +
+    '#remoteWrap{width:var(--wx-cam-w,176px) !important;transition:width .25s ease;}' +
+    '#remoteWrap video{object-fit:contain;background:#000;}' +
+    '#tap{z-index:20;}' +
+    '.wx-camsize{position:absolute;top:6px;left:6px;z-index:3;width:30px;height:30px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:15px;line-height:30px;padding:0;cursor:pointer;}' +
     '.wx-pnote{top:auto;bottom:70px;background:rgba(150,90,10,.95);font-size:14px;line-height:1.4;}' +
     '.wx-banner button{border:0;border-radius:100px;padding:6px 12px;font:inherit;font-size:13px;background:#fff;color:#7a1414;cursor:pointer;}' +
     '.wx-banner button.wx-ghost{background:transparent;color:#fff;padding:6px 8px;}' +
@@ -1542,6 +1546,42 @@
   addBrbButton(document.querySelector('.dock'), 'ctrl');
   addBrbButton($('fsBar'), 'ctrl');
 
+
+  // ================================================================ bigger partner camera
+  // Her camera box: 4 sizes (⤢ cycles), large by default, and shaped like her real picture
+  // (a phone held upright is tall), so you see all of her instead of a cropped strip.
+  var remoteWrap = $('remoteWrap'), remoteVid = $('remoteVideo');
+  var camLevel = load('wx_camsize', coarse ? 1 : 2); // phones: one step smaller to start (the screen is small)
+  function camWidths() {
+    if (stageEl.classList.contains('wx-pfs')) { return [110, 150, 200, 260]; }
+    if (window.innerWidth <= 620) { return [118, 150, 190, 230]; }
+    return [176, 260, 360, 480];
+  }
+  function layoutCam() {
+    if (!remoteWrap) { return; }
+    var w = camWidths()[camLevel] || 360;
+    var ar = (remoteVid && remoteVid.videoWidth && remoteVid.videoHeight) ? remoteVid.videoWidth / remoteVid.videoHeight : 4 / 3;
+    // Tall pictures: keep the box from growing taller than ~60% of the screen.
+    var maxH = Math.max(120, (stageEl.classList.contains('wx-pfs') ? window.innerHeight * 0.55 : window.innerHeight * 0.6));
+    if (w / ar > maxH) { w = Math.round(maxH * ar); }
+    remoteWrap.style.setProperty('--wx-cam-w', w + 'px');
+    remoteWrap.style.aspectRatio = ar.toFixed(4);
+  }
+  if (remoteWrap) {
+    var camBtn = el('button', 'wx-camsize', '⤢'); camBtn.type = 'button'; camBtn.title = 'Bigger / smaller';
+    camBtn.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+    camBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      camLevel = (camLevel + 1) % 4; store('wx_camsize', camLevel); layoutCam();
+      toast(['Small', 'Medium', 'Large', 'Extra large'][camLevel] + ' camera');
+    });
+    remoteWrap.appendChild(camBtn);
+    if (remoteVid) { ['resize', 'loadedmetadata'].forEach(function (ev) { remoteVid.addEventListener(ev, layoutCam); }); }
+    window.addEventListener('resize', layoutCam);
+    if (window.MutationObserver) { new MutationObserver(layoutCam).observe(stageEl, { attributes: true, attributeFilter: ['class'] }); }
+    setInterval(layoutCam, 3000);
+    layoutCam();
+  }
   // ================================================================ messages for the features above
   function moreOnMessage(msg) {
     switch (msg.type) {
