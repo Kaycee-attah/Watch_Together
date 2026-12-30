@@ -1083,35 +1083,46 @@ const PAGE = `<!DOCTYPE html>
     return !!(wantTime && Date.now() < wantTime.until && wantTime.t > 5 && video.currentTime < Math.min(3, wantTime.t - 3));
   }
   // It happens while the file is still loading or right as playback starts, so only look then.
-  var playStartAt = 0, ownSeekUntil = 0;
+  var playStartAt = 0, playingAt = 0, ownSeekUntil = 0;
+  // "Starting" lasts until the movie is really moving (a phone can take several seconds to get going
+  // with a big file) plus a moment, not a fixed 2 s.
+  function inPlayStart() {
+    if (!playStartAt) { return false; }
+    var now = Date.now();
+    return now - playStartAt < 2000 || (playingAt < playStartAt && now - playStartAt < 20000) || (playingAt >= playStartAt && now - playingAt < 2500);
+  }
   function holdWantedTime(e) {
     if (!wantTime) { return; }
     if (Date.now() > wantTime.until) { wantTime = null; return; }
     var loading = e.type === 'loadedmetadata' || e.type === 'loadeddata' || e.type === 'canplay';
-    var starting = Date.now() - playStartAt < 2000;
+    var starting = inPlayStart();
     if (((loading && !wantTime.moved) || starting) && snappedToStart()) { ownSeekUntil = Date.now() + 500; try { video.currentTime = wantTime.t; } catch (x) {} return; }
     // Playing on from the spot we wanted: done.
     if (!video.paused && video.currentTime > wantTime.t + 1 && video.currentTime < wantTime.t + 10) { wantTime = null; }
   }
   video.addEventListener('play', function () { playStartAt = Date.now(); }, true);
+  video.addEventListener('playing', function () { playingAt = Date.now(); }, true);
   ['loadedmetadata', 'loadeddata', 'canplay', 'play', 'playing', 'timeupdate'].forEach(function (ev) {
     video.addEventListener(ev, holdWantedTime);
   });
   // Someone deliberately jumped somewhere else (not at the moment play starts): forget the old spot.
   video.addEventListener('seeking', function () {
     if (!wantTime || Date.now() < ownSeekUntil) { return; }
-    var w = wantTime, at = Date.now();
+    var w = wantTime, at = Date.now(), startingThen = inPlayStart();
     w.moved = true; // 'canplay' after this seek mustn't count as "still loading"
     // Decide a moment later: the iPhone's snap-back comes with pressing play (just before or after).
     setTimeout(function () {
-      if (wantTime === w && Math.abs(playStartAt - at) > 1500) { wantTime = null; }
+      if (wantTime === w && !startingThen && !inPlayStart() && Math.abs(playStartAt - at) > 1500) { wantTime = null; }
     }, 400);
   });
   video.addEventListener('emptied', function () { wantTime = null; });
   var nativeMedia = {
     kind: 'video',
     isReady: function () { return !!video.src; },
-    getTime: function () { return (snappedToStart() && (Date.now() - playStartAt < 2000 || video.readyState < 2)) ? wantTime.t : video.currentTime; },
+    getTime: function () {
+      if (glitchAtStart()) { return verifyExpected(); }
+      return (snappedToStart() && (inPlayStart() || video.readyState < 2)) ? wantTime.t : video.currentTime;
+    },
     setTime: function (t) { wantTime = { t: t, until: Date.now() + 15000 }; ownSeekUntil = Date.now() + 500; try { video.currentTime = t; } catch (e) {} },
     isPaused: function () { return video.paused; },
     play: function () { return video.play(); },
@@ -1144,7 +1155,9 @@ const PAGE = `<!DOCTYPE html>
     }
   }
 
-  video.addEventListener('play', function () { if (!state.applyingRemote && media.kind === 'video') sendControl('play'); });
+  video.addEventListener('play', function () {
+    if (!state.applyingRemote && media.kind === 'video') { verifyAfterPlay(media.getTime()); sendControl('play'); }
+  });
   video.addEventListener('pause', function () { if (!state.applyingRemote && media.kind === 'video') sendControl('pause'); });
   video.addEventListener('seeked', function () {
     // The seek our partner asked for has landed: never echo it back (a slow seek can outlast the
@@ -1153,7 +1166,8 @@ const PAGE = `<!DOCTYPE html>
       state.remoteSeekUntil = 0;
       return;
     }
-    if (!state.applyingRemote && media.kind === 'video') { state.localSeekAt = Date.now(); sendControl('seek'); }
+    if (!state.applyingRemote && media.kind === 'video' && glitchAtStart()) { return; } // fixed below, never sent
+    if (!state.applyingRemote && media.kind === 'video') { state.localSeekAt = Date.now(); if (!inPlayStart() || Date.now() - (state.userSeekAt || 0) < 1500) { stopVerify(); } sendControl('seek'); }
   });
 
   // Jump to where our partner said, remembering that the resulting 'seeked' is theirs, not ours.
@@ -1172,18 +1186,45 @@ const PAGE = `<!DOCTYPE html>
   }
 
   function sharedRate() { return (media.kind === 'video' && window.WTX && window.WTX.baseRate) ? window.WTX.baseRate() : 1; }
+  // After your partner presses play, make sure we really are where they are once the movie moves
+  // (an iPhone can still start from 0:00 or a stale spot). Checks for ~12 s, gives up if you seek yourself.
+  var verifyTimer = null, verifyFrom = null; // { target, start }
+  function stopVerify() { clearInterval(verifyTimer); verifyTimer = null; verifyFrom = null; }
+  function verifyExpected() { return verifyFrom ? verifyFrom.target + (Date.now() - verifyFrom.start) / 1000 * sharedRate() : null; }
+  // A jump back to the very start right after play that didn't come from your own controls: the iPhone glitch.
+  function glitchAtStart() {
+    return !!(verifyTimer && verifyFrom && verifyFrom.target > 5 && video.currentTime < 3 && Date.now() - (state.userSeekAt || 0) > 1500);
+  }
+  function verifyAfterPlay(target) {
+    stopVerify();
+    if (media.kind !== 'video' || !(target >= 0)) { return; }
+    var start = Date.now(), tries = 0;
+    verifyFrom = { target: target, start: start };
+    verifyTimer = setInterval(function () {
+      var el = (Date.now() - start) / 1000;
+      if (el > 12 || tries >= 6 || media.kind !== 'video') { stopVerify(); return; }
+      if (video.seeking || video.paused) { return; }
+      var expected = target + el * sharedRate();
+      if (expected > 5 && video.currentTime < 3) { tries++; withRemote(function () { remoteSetTime(expected); }); }
+      else if (el > 5) { stopVerify(); }
+    }, 700);
+  }
+  video.addEventListener('pause', function () { if (!state.applyingRemote) { stopVerify(); } });
   function applyControl(msg) {
     if (!media.isReady()) { return; }
     var delay = Math.max(0, (syncedNow() - msg.at) / 1000) * sharedRate();
     withRemote(function () {
       if (msg.kind === 'play') {
         remoteSetTime(msg.mediaTime + delay);
+        verifyAfterPlay(msg.mediaTime + delay);
         var p = media.play();
         if (p && p.catch) { p.catch(function () { showTap(true); }); }
       } else if (msg.kind === 'pause') {
+        stopVerify();
         remoteSetTime(msg.mediaTime);
         media.pause();
       } else if (msg.kind === 'seek') {
+        stopVerify(); // they jumped on purpose: that's the new place, even the start
         remoteSetTime(msg.mediaTime + (media.isPaused() ? 0 : delay));
       }
     });

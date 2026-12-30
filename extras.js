@@ -50,6 +50,7 @@
     '.wx-layer{position:absolute;left:0;right:0;top:0;bottom:64px;z-index:3;touch-action:manipulation;-webkit-tap-highlight-color:transparent;}' +
     '.wx-center{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;display:flex;align-items:center;gap:34px;transition:opacity .35s ease;}' +
     '.wx-center.wx-hide{opacity:0;pointer-events:none;transition:opacity .6s ease;}' +
+    '.wx-center{pointer-events:none;} .wx-center .wx-cbtn{pointer-events:auto;} .wx-center.wx-hide .wx-cbtn{pointer-events:none;}' +
     '.wx-cbtn{width:64px;height:64px;border-radius:50%;border:1px solid rgba(255,255,255,.18);background:rgba(21,18,29,.55);color:#fff;' +
       'backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;' +
       'cursor:pointer;padding:0;line-height:1;}' +
@@ -224,7 +225,7 @@
   function seekTo(t) {
     var m = media();
     if (!m || !m.isReady()) { return; }
-    if (WT.state) { WT.state.localSeekAt = Date.now(); }
+    if (WT.state) { WT.state.localSeekAt = Date.now(); WT.state.userSeekAt = Date.now(); }
     m.setTime(t);
     if (WT.sendControl) { WT.sendControl('seek'); }
   }
