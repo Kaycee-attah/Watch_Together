@@ -93,6 +93,29 @@
     '.wx-banner{position:absolute;top:14px;left:50%;transform:translate(-50%,-8px);z-index:40;display:flex;align-items:center;gap:10px;max-width:calc(100% - 28px);padding:10px 12px 10px 14px;border-radius:14px;background:rgba(150,28,28,.92);color:#fff;font-size:15px;font-weight:600;box-shadow:0 8px 30px rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;}' +
     '.wx-banner.wx-on{opacity:1;pointer-events:auto;transform:translate(-50%,0);}' +
     '.wx-banner.wx-ok{background:rgba(30,120,60,.92);}' +
+    '.chatHead span{display:flex;flex-direction:column;}' +
+    '.wx-chatstatus{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:11.5px;color:var(--muted);margin-top:3px;font-weight:500;}' +
+    '.wx-chatstatus:empty{display:none;}' +
+    '.wx-chatstatus.wx-here{color:#67d98b;} .wx-chatstatus.wx-typing{color:var(--lamp-soft);font-style:italic;}' +
+    '.wx-receipt{font-size:10.5px;color:var(--muted);margin-top:3px;} .wx-receipt.wx-seen{color:#67d98b;}' +
+    '.wx-msgpop{position:absolute;left:14px;bottom:76px;z-index:27;max-width:min(360px,70%);padding:9px 14px;border-radius:14px 14px 14px 4px;background:rgba(21,18,29,.92);border:1px solid rgba(243,181,106,.45);color:var(--ink);font-size:14px;line-height:1.35;box-shadow:0 10px 30px rgba(0,0,0,.45);opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .25s,transform .25s;cursor:pointer;overflow-wrap:anywhere;}' +
+    '.wx-msgpop.wx-on{opacity:1;transform:none;pointer-events:auto;}' +
+    '.wx-msgpop.wx-typingpop{font-style:italic;color:var(--muted);}' +
+    '.wx-bar{position:absolute;left:0;right:0;bottom:0;z-index:6;display:flex;align-items:center;gap:10px;padding:8px 12px 10px;background:linear-gradient(transparent,rgba(0,0,0,.65));color:#fff;font:600 12px system-ui,-apple-system,sans-serif;transition:opacity .35s ease;touch-action:none;}' +
+    '.stage.wx-ui-off .wx-bar{opacity:0;pointer-events:none;}' +
+    '.wx-track{position:relative;flex:1;height:30px;cursor:pointer;}' +
+    '.wx-track:before{content:"";position:absolute;left:0;right:0;top:13px;height:4px;border-radius:4px;background:rgba(255,255,255,.25);}' +
+    '.wx-buf,.wx-fill{position:absolute;left:0;top:13px;height:4px;border-radius:4px;}' +
+    '.wx-buf{background:rgba(255,255,255,.4);} .wx-fill{background:var(--lamp);}' +
+    '.wx-knob{position:absolute;top:7px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.5);}' +
+    '.wx-bt{min-width:40px;text-align:center;font-variant-numeric:tabular-nums;}' +
+    '.wx-bfs{background:none;border:0;color:#fff;font-size:18px;padding:4px 6px;}' +
+    '.stage.wx-pfs .wx-bar{bottom:50px;}' +
+    '.stage:not(.wx-ui-off) .screen.wx-hasbar .wx-sub{bottom:58px;}' +
+    '.stage.wx-pfs:not(.wx-ui-off) .screen.wx-hasbar .wx-sub{bottom:104px;}' +
+    '.wx-brb{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:30;display:none;flex-direction:column;align-items:center;gap:14px;padding:22px 28px;border-radius:20px;background:rgba(21,18,29,.9);border:1px solid var(--line);color:var(--ink);font-size:17px;text-align:center;max-width:86%;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 20px 60px -20px rgba(0,0,0,.7);}' +
+    '.wx-brb.wx-on{display:flex;}' +
+    '.wx-brb button{border:none;border-radius:100px;padding:10px 20px;font-weight:600;font-size:15px;color:#2a1a06;background:linear-gradient(180deg,var(--lamp-soft),var(--lamp));}' +
     '.wx-pnote{top:auto;bottom:70px;background:rgba(150,90,10,.95);font-size:14px;line-height:1.4;}' +
     '.wx-banner button{border:0;border-radius:100px;padding:6px 12px;font:inherit;font-size:13px;background:#fff;color:#7a1414;cursor:pointer;}' +
     '.wx-banner button.wx-ghost{background:transparent;color:#fff;padding:6px 8px;}' +
@@ -190,8 +213,16 @@
     var d = m.getDuration();
     var t = Math.max(0, m.getTime() + delta);
     if (isFinite(d)) { t = Math.min(t, Math.max(0, d - 0.5)); }
-    m.setTime(t); // a native <video> broadcasts its own 'seeked' to your partner
-    if (m.kind === 'youtube' && WT.sendControl) { WT.sendControl('seek'); }
+    seekTo(t);
+  }
+  // Tell your partner right away (not only once the seek lands: on a phone that can take a second,
+  // and a sync message in between used to drag you back, so -10/+10 seemed to do nothing).
+  function seekTo(t) {
+    var m = media();
+    if (!m || !m.isReady()) { return; }
+    if (WT.state) { WT.state.localSeekAt = Date.now(); }
+    m.setTime(t);
+    if (WT.sendControl) { WT.sendControl('seek'); }
   }
   function togglePlay() {
     // iPhone blocked starting by itself and shows the page's "Tap to sync ▶": that's the button that works.
@@ -712,6 +743,7 @@
   window.WTX = {
     baseRate: function () { return rate; },
     onMessage: function (msg) {
+      try { moreOnMessage(msg); } catch (e) {}
       if (msg.from || msg.type === 'wx-alive') { if (msg.type === 'wx-alive' || conn.armed) { partnerBack(); } }
       switch (msg.type) {
         case 'wx-cantplay':
@@ -1242,6 +1274,289 @@
   }
   addButton(document.querySelector('.dock'), 'ctrl primary');
   addButton($('fsBar'), 'ctrl');
+
+  // ================================================================ chat: times, typing, "seen", ding, pop-ups
+  var chatPanel = $('chatPanel'), chatLog = $('chatLog'), chatInput = $('chatInput');
+  var chatHeadSpan = document.querySelector('#chatPanel .chatHead span');
+  var chatStatus = el('div', 'wx-chatstatus');
+  if (chatHeadSpan) { chatHeadSpan.appendChild(chatStatus); }
+  var peerChat = { open: null, typingUntil: 0 };
+  var lastInId = null, seenSent = null, sentOpen = null;
+  var myMsgs = {};
+  var receipt = el('div', 'wx-receipt');
+  function hhmm() { return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+  function chatVisible() { return !!chatPanel && !chatPanel.classList.contains('closed') && document.visibilityState === 'visible'; }
+  function peerHere() { return !!(WT.state && WT.state.connected); }
+  function renderChatStatus() {
+    var who = partner(), t = '', cls = '';
+    if (Date.now() < peerChat.typingUntil) { t = who + ' is typing…'; cls = 'wx-typing'; }
+    else if (!peerHere()) { t = WT.state && WT.state.peerName ? who + ' isn\'t here right now' : ''; }
+    else if (peerChat.open === true) { t = '● ' + who + ' has the chat open'; cls = 'wx-here'; }
+    else if (peerChat.open === false) { t = who + '\'s chat is closed · they get a ding'; }
+    if (chatStatus.textContent !== t) { chatStatus.textContent = t; }
+    chatStatus.className = 'wx-chatstatus ' + cls;
+  }
+  setInterval(renderChatStatus, 1000);
+  function sendChatState(force) {
+    var o = chatVisible();
+    if (o !== sentOpen || force) { sentOpen = o; WT.send({ type: 'wx-chat-state', open: o }); }
+    if (o) { markSeen(); }
+  }
+  function markSeen() {
+    if (lastInId && lastInId !== seenSent && chatVisible()) { seenSent = lastInId; WT.send({ type: 'wx-chat-seen', id: lastInId }); }
+  }
+  if (chatPanel && window.MutationObserver) { new MutationObserver(function () { sendChatState(); }).observe(chatPanel, { attributes: true, attributeFilter: ['class'] }); }
+  document.addEventListener('visibilitychange', function () { sendChatState(); });
+  setInterval(function () { sendChatState(true); }, 15000);
+
+  function mineIds() { return Array.prototype.map.call(chatLog ? chatLog.querySelectorAll('.msg.mine[data-id]') : [], function (n) { return n; }); }
+  function renderReceipt() {
+    var all = mineIds(), m = all[all.length - 1];
+    if (!m) { if (receipt.parentNode) { receipt.parentNode.removeChild(receipt); } return; }
+    var st = myMsgs[m.getAttribute('data-id')] || {};
+    receipt.textContent = st.seen ? 'Seen ' + st.seen : st.delivered ? (peerChat.open === false ? 'Delivered · chat closed' : 'Delivered') : 'Sent';
+    receipt.className = 'wx-receipt' + (st.seen ? ' wx-seen' : '');
+    var c = m.querySelector('.content');
+    if (c && receipt.parentNode !== c) { c.appendChild(receipt); }
+  }
+  if (chatLog && window.MutationObserver) {
+    new MutationObserver(function () { renderReceipt(); chatLog.scrollTop = chatLog.scrollHeight; }).observe(chatLog, { childList: true });
+  }
+
+  // typing…
+  var typingSentAt = 0, typingStop = null;
+  function stopTyping() { clearTimeout(typingStop); if (typingSentAt) { typingSentAt = 0; WT.send({ type: 'wx-typing', on: false }); } }
+  if (chatInput) {
+    chatInput.addEventListener('input', function () {
+      if (!chatInput.value.trim()) { stopTyping(); return; }
+      if (Date.now() - typingSentAt > 2500) { typingSentAt = Date.now(); WT.send({ type: 'wx-typing', on: true }); }
+      clearTimeout(typingStop); typingStop = setTimeout(stopTyping, 4000);
+    });
+    chatInput.addEventListener('blur', stopTyping);
+    if (chatInput.form) { chatInput.form.addEventListener('submit', function () { setTimeout(stopTyping, 0); }); }
+  }
+
+  // a soft ding (one audio context, unlocked by your first tap: phones block sound before that)
+  var dingCtx = null;
+  function unlockDing() {
+    try {
+      if (!dingCtx) { var C = window.AudioContext || window.webkitAudioContext; if (C) { dingCtx = new C(); } }
+      if (dingCtx && dingCtx.state !== 'running') { dingCtx.resume(); }
+    } catch (e) {}
+  }
+  document.addEventListener('pointerdown', unlockDing, true);
+  document.addEventListener('keydown', unlockDing, true);
+  function ding() {
+    try {
+      if (!dingCtx || dingCtx.state !== 'running') { return; }
+      var t = dingCtx.currentTime;
+      [[880, 0], [1320, 0.12]].forEach(function (n) {
+        var o = dingCtx.createOscillator(), g = dingCtx.createGain();
+        o.type = 'sine'; o.frequency.value = n[0];
+        g.gain.setValueAtTime(0.0001, t + n[1]);
+        g.gain.exponentialRampToValueAtTime(0.25, t + n[1] + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + n[1] + 0.4);
+        o.connect(g); g.connect(dingCtx.destination); o.start(t + n[1]); o.stop(t + n[1] + 0.45);
+      });
+    } catch (e) {}
+  }
+
+  // the message pops up on the movie (also in fullscreen) while your chat is closed; tap it to reply
+  var pop = el('div', 'wx-msgpop');
+  stageEl.appendChild(pop);
+  function showPop(text, typing) {
+    if (typing && pop.classList.contains('wx-on') && !pop.classList.contains('wx-typingpop')) { return; }
+    pop.textContent = text.length > 180 ? text.slice(0, 177) + '…' : text;
+    pop.classList.add('wx-on'); pop.classList.toggle('wx-typingpop', !!typing);
+    clearTimeout(pop._t); pop._t = setTimeout(function () { pop.classList.remove('wx-on'); }, typing ? 6000 : 7000);
+  }
+  pop.addEventListener('click', function (e) { e.stopPropagation(); pop.classList.remove('wx-on'); var b = $('chatBtn'); if (b && !chatVisible()) { b.click(); } });
+
+  // ================================================================ who did what (so a sudden pause/jump makes sense)
+  var lastCtlToast = '', lastCtlAt = 0, quietUntil = 0;
+  function fmtDelta(s) { return s < 90 ? Math.round(s) + ' s' : fmt(s); }
+  function controlToast(msg) {
+    var m = media();
+    if (!m || !m.isReady() || Date.now() < quietUntil) { return; }
+    var who = msg.fromName || partner(), t = '';
+    if (msg.kind === 'pause') { if (m.isPaused()) { return; } t = '⏸ ' + who + ' paused'; }
+    else if (msg.kind === 'play') { if (!m.isPaused()) { return; } t = '▶ ' + who + ' pressed play'; }
+    else if (msg.kind === 'seek') {
+      var cur = safeTime(); if (cur == null) { return; }
+      var d = msg.mediaTime - cur; if (Math.abs(d) < 2) { return; }
+      t = (d < 0 ? '⟲ ' : '⟳ ') + who + ' jumped ' + (d < 0 ? 'back ' : 'ahead ') + fmtDelta(Math.abs(d)) + ' · ' + fmt(msg.mediaTime);
+    }
+    if (!t || (t === lastCtlToast && Date.now() - lastCtlAt < 2000)) { return; }
+    lastCtlToast = t; lastCtlAt = Date.now(); toast(t);
+  }
+
+  // ================================================================ seek bar on touch screens
+  // The page covers the video's own controls (for tap/double-tap), so phones had no way to scrub.
+  var bar = null;
+  if (coarse) {
+    bar = el('div', 'wx-bar');
+    var bCur = el('span', 'wx-bt', '0:00'), bTrack = el('div', 'wx-track'), bLeft = el('span', 'wx-bt', '-0:00');
+    var bBuf = el('i', 'wx-buf'), bFill = el('i', 'wx-fill'), bKnob = el('i', 'wx-knob');
+    bTrack.appendChild(bBuf); bTrack.appendChild(bFill); bTrack.appendChild(bKnob);
+    bar.appendChild(bCur); bar.appendChild(bTrack); bar.appendChild(bLeft);
+    if (isIOS && video.webkitEnterFullscreen) {
+      // iPhone's own full-screen player (with its scrubber); the page's sync keeps working in it.
+      var bFs = el('button', 'wx-bfs', '⛶'); bFs.type = 'button'; bFs.title = 'iPhone full screen';
+      bFs.addEventListener('click', function (e) { e.stopPropagation(); try { video.webkitEnterFullscreen(); } catch (x) {} });
+      bar.appendChild(bFs);
+    }
+    screenEl.appendChild(bar);
+    screenEl.classList.add('wx-hasbar');
+    video.controls = false;
+    var drag = null;
+    var frac = function (e) {
+      var r = bTrack.getBoundingClientRect();
+      var f = stageEl.classList.contains('wx-rot') ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width;
+      return Math.min(1, Math.max(0, f));
+    };
+    var paintBar = function (t) {
+      var d = video.duration || 0, f = d ? t / d : 0;
+      bFill.style.width = (f * 100) + '%'; bKnob.style.left = (f * 100) + '%';
+      bCur.textContent = fmt(t); bLeft.textContent = '-' + fmt(Math.max(0, d - t));
+      var b = 0;
+      try { for (var i = 0; i < video.buffered.length; i++) { if (video.buffered.start(i) <= video.currentTime + 1) { b = Math.max(b, video.buffered.end(i)); } } } catch (x) {}
+      bBuf.style.width = (d ? b / d * 100 : 0) + '%';
+    };
+    bar.addEventListener('pointerdown', function (e) { e.stopPropagation(); showControls(); });
+    bTrack.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      if (!isFinite(video.duration) || !video.duration) { return; }
+      drag = { f: frac(e) };
+      try { bTrack.setPointerCapture(e.pointerId); } catch (x) {}
+      paintBar(drag.f * video.duration);
+    });
+    bTrack.addEventListener('pointermove', function (e) { if (!drag) { return; } drag.f = frac(e); paintBar(drag.f * video.duration); showControls(); });
+    bTrack.addEventListener('pointerup', function () { if (!drag) { return; } var t = drag.f * video.duration; drag = null; seekTo(t); showControls(); });
+    bTrack.addEventListener('pointercancel', function () { drag = null; });
+    video.addEventListener('timeupdate', function () { if (!drag) { paintBar(video.currentTime); } });
+    setInterval(function () {
+      bar.style.display = localVideo() ? '' : 'none';
+      if (!drag && localVideo()) { paintBar(video.currentTime); }
+    }, 500);
+  }
+
+  // ================================================================ cameras: restart a preview the phone froze
+  // iPhones pause camera <video>s when the app goes to the background (or Snapchat's browser is
+  // closed and reopened); they then stay black. Nudge them back, and say so if the camera itself stopped.
+  var camWarned = false;
+  function kickCams() {
+    ['localVideo', 'remoteVideo'].forEach(function (id) {
+      var v = $(id);
+      if (v && v.srcObject && v.paused) { try { var p = v.play(); if (p && p.catch) { p.catch(function () {}); } } catch (e) {} }
+    });
+    var lv = $('localVideo'), s = lv && lv.srcObject;
+    var vt = s && s.getVideoTracks ? s.getVideoTracks()[0] : null;
+    var camOn = $('camBtn') && !$('camBtn').classList.contains('off');
+    if (vt && camOn && vt.readyState === 'ended' && !camWarned) { camWarned = true; toast('Your camera stopped (the phone paused it) · tap 📷 Camera off and on again'); }
+    if (vt && vt.readyState === 'live') { camWarned = false; }
+  }
+  setInterval(kickCams, 3000);
+  document.addEventListener('pointerdown', kickCams, true);
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { setTimeout(kickCams, 300); } });
+
+  // ================================================================ ☕ Be right back
+  var brb = { me: false, peer: false, counting: false };
+  var brbEl = el('div', 'wx-brb'), brbText = el('div', 'wx-brbtext'), brbBtn = el('button', null, 'I\'m back ▶');
+  brbBtn.type = 'button';
+  brbEl.appendChild(brbText); brbEl.appendChild(brbBtn);
+  stageEl.appendChild(brbEl);
+  function renderBrb() {
+    if (brb.counting) { return; }
+    if (brb.me) { brbText.textContent = '☕ Paused for both of you · take your time'; brbBtn.style.display = ''; brbEl.classList.add('wx-on'); }
+    else if (brb.peer) { brbText.textContent = '☕ ' + partner() + ' will be right back · paused'; brbBtn.style.display = 'none'; brbEl.classList.add('wx-on'); }
+    else { brbEl.classList.remove('wx-on'); }
+  }
+  function countdown(lead) {
+    brb.counting = true; brbBtn.style.display = 'none'; brbEl.classList.add('wx-on');
+    var n = 3;
+    (function tick() {
+      if (n === 0) {
+        brb.counting = false; brbEl.classList.remove('wx-on');
+        if (lead) { var m = media(); if (m && m.isReady() && m.isPaused()) { var p = m.play(); if (p && p.catch) { p.catch(function () { toast('Tap ▶ to start'); showControls(); }); } } }
+        return;
+      }
+      brbText.textContent = (lead ? 'Playing for both of you in ' : partner() + ' is back · playing in ') + n + '…';
+      n--; setTimeout(tick, 1000);
+    })();
+  }
+  function setBrb(on) {
+    if (on) {
+      var m = media(); if (m && m.isReady() && !m.isPaused()) { m.pause(); }
+      brb.me = true; WT.send({ type: 'wx-brb', on: true }); renderBrb();
+    } else {
+      brb.me = false; WT.send({ type: 'wx-brb', on: false }); countdown(true);
+    }
+  }
+  brbBtn.addEventListener('click', function (e) { e.stopPropagation(); setBrb(false); });
+  video.addEventListener('play', function () {
+    if (brb.counting) { return; }
+    if (brb.me) { brb.me = false; WT.send({ type: 'wx-brb', on: false, silent: true }); }
+    brb.peer = false; renderBrb();
+  });
+  function addBrbButton(container, cls) {
+    if (!container) { return; }
+    var b = el('button', cls, '☕ BRB'); b.type = 'button'; b.title = 'Be right back: pauses for both of you';
+    b.addEventListener('click', function (e) { e.stopPropagation(); if (brb.me) { setBrb(false); } else { setBrb(true); } });
+    container.insertBefore(b, container.querySelector('.reacts') || null);
+  }
+  addBrbButton(document.querySelector('.dock'), 'ctrl');
+  addBrbButton($('fsBar'), 'ctrl');
+
+  // ================================================================ messages for the features above
+  function moreOnMessage(msg) {
+    switch (msg.type) {
+      case 'chat':
+        if (msg.id) { lastInId = msg.id; WT.send({ type: 'wx-chat-ack', id: msg.id }); }
+        peerChat.typingUntil = 0;
+        if (chatVisible()) { setTimeout(markSeen, 50); }
+        else { ding(); showPop((msg.fromName || partner()) + ': ' + String(msg.text || ''), false); }
+        renderChatStatus();
+        break;
+      case 'wx-chat-ack':
+        if (msg.id) { (myMsgs[msg.id] = myMsgs[msg.id] || {}).delivered = true; renderReceipt(); }
+        break;
+      case 'wx-chat-seen':
+        if (msg.id) {
+          var all = mineIds(), when = hhmm();
+          for (var i = 0; i < all.length; i++) {
+            var id = all[i].getAttribute('data-id'); var st = (myMsgs[id] = myMsgs[id] || {});
+            st.delivered = true; if (!st.seen) { st.seen = when; }
+            if (id === msg.id) { break; }
+          }
+          renderReceipt();
+        }
+        break;
+      case 'wx-chat-state':
+        peerChat.open = !!msg.open; renderChatStatus(); renderReceipt();
+        break;
+      case 'wx-typing':
+        peerChat.typingUntil = msg.on ? Date.now() + 6000 : 0; renderChatStatus();
+        if (msg.on && !chatVisible()) { showPop(partner() + ' is typing…', true); }
+        else if (!msg.on && pop.classList.contains('wx-typingpop')) { pop.classList.remove('wx-on'); }
+        break;
+      case 'control':
+        controlToast(msg);
+        break;
+      case 'wx-brb':
+        if (msg.on) { brb.peer = true; renderBrb(); }
+        else { brb.peer = false; if (msg.silent) { renderBrb(); } else { countdown(false); } }
+        break;
+      case 'joined':
+      case 'peer-joined':
+        quietUntil = Date.now() + 3000; sentOpen = null;
+        setTimeout(function () { sendChatState(true); }, 1200);
+        if (brb.me) { setTimeout(function () { WT.send({ type: 'wx-brb', on: true }); }, 1500); }
+        break;
+      case 'peer-left':
+        peerChat.open = null; peerChat.typingUntil = 0; brb.peer = false; renderBrb(); renderChatStatus();
+        break;
+    }
+  }
 
   refreshVisibility();
 })();

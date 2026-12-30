@@ -211,6 +211,10 @@ const PAGE = `<!DOCTYPE html>
     transition: width .3s ease, opacity .3s ease, border-color .3s ease;
   }
   .chatPanel.closed { width: 0; opacity: 0; border-left-color: transparent; }
+  /* Long chats scroll inside the panel instead of stretching the page. */
+  @media (min-width: 621px) {
+    .middle > .chatPanel { position: sticky; top: 0; align-self: flex-start; height: calc(100dvh - 150px); max-height: calc(100dvh - 150px); }
+  }
   .chatHead {
     display: flex; align-items: center; justify-content: space-between;
     padding: 14px 16px; border-bottom: 1px solid var(--line);
@@ -980,7 +984,7 @@ const PAGE = `<!DOCTYPE html>
       case 'sync': applyDrift(msg); break;
       case 'request-sync': if (media.isReady()) sendSnapshot(); break;
       case 'reaction': registerReaction(msg.emoji, false); floatReaction(msg.emoji, msg.fromName, msg.mega); break;
-      case 'chat': addChatMessage(msg.fromName, msg.text, false); bumpUnread(); break;
+      case 'chat': addChatMessage(msg.fromName, msg.text, false, msg.id); bumpUnread(); break;
       case 'meta': state.peerDuration = msg.duration; checkDurationMismatch(); break;
       case 'load-youtube': loadYouTube(msg.videoId, false); break;
     }
@@ -1116,7 +1120,7 @@ const PAGE = `<!DOCTYPE html>
       state.remoteSeekUntil = 0;
       return;
     }
-    if (!state.applyingRemote && media.kind === 'video') sendControl('seek');
+    if (!state.applyingRemote && media.kind === 'video') { state.localSeekAt = Date.now(); sendControl('seek'); }
   });
 
   // Jump to where our partner said, remembering that the resulting 'seeked' is theirs, not ours.
@@ -1162,6 +1166,9 @@ const PAGE = `<!DOCTYPE html>
 
   function applyDrift(msg) {
     if (state.initiator || media.isPaused() || !media.isReady()) { return; }
+    // We just jumped ourselves (or are still seeking): this heartbeat was sent before our partner
+    // heard about it, so it would drag us back. The next one will already include our jump.
+    if (media.kind === 'video' && (video.seeking || (state.localSeekAt && Date.now() - state.localSeekAt < 2500))) { return; }
     var delay = (syncedNow() - msg.at) / 1000;
     var target = msg.mediaTime + delay * sharedRate(); // at 1.5× the movie moves 1.5 s per second of delay
     var drift = target - media.getTime();
@@ -1580,8 +1587,9 @@ const PAGE = `<!DOCTYPE html>
     var input = $('chatInput');
     var text = input.value.trim();
     if (!text) return;
-    addChatMessage(state.name, text, true);
-    send({ type: 'chat', text: text });
+    var id = Math.random().toString(36).slice(2, 10);
+    addChatMessage(state.name, text, true, id);
+    send({ type: 'chat', text: text, id: id });
     input.value = '';
   });
 
@@ -1593,7 +1601,7 @@ const PAGE = `<!DOCTYPE html>
     return AVATAR_COLORS[hash % AVATAR_COLORS.length];
   }
 
-  function addChatMessage(name, text, mine) {
+  function addChatMessage(name, text, mine, id) {
     if (!state.firstChatMsg) { state.firstChatMsg = { name: mine ? state.name : (name || 'Partner'), text: text }; }
     var displayName = mine ? 'You' : (name || 'Partner');
     var colorName = mine ? state.name : (name || 'Partner');
@@ -1601,6 +1609,7 @@ const PAGE = `<!DOCTYPE html>
 
     var wrap = document.createElement('div');
     wrap.className = 'msg' + (mine ? ' mine' : '');
+    if (id) { wrap.setAttribute('data-id', id); }
 
     var avatar = document.createElement('div');
     avatar.className = 'avatar';
@@ -1611,7 +1620,8 @@ const PAGE = `<!DOCTYPE html>
     content.className = 'content';
     var who = document.createElement('div');
     who.className = 'who';
-    who.textContent = displayName;
+    var now = new Date();
+    who.textContent = displayName + ' · ' + now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     var bubble = document.createElement('div');
     bubble.className = 'bubble';
     bubble.textContent = text;
@@ -2151,7 +2161,7 @@ wss.on('connection', (ws) => {
     if (msg.type === 'chat') {
       const text = String(msg.text || '').slice(0, 500).trim();
       if (!text || !ws.room) return;
-      broadcast(ws.room, { type: 'chat', text, from: ws.id, fromName: ws.name }, ws);
+      broadcast(ws.room, { type: 'chat', text, id: String(msg.id || '').slice(0, 20), from: ws.id, fromName: ws.name }, ws);
       return;
     }
 
