@@ -120,6 +120,16 @@
     '#remoteWrap{width:var(--wx-cam-w,176px) !important;transition:width .25s ease;}' +
     '#remoteWrap video{object-fit:contain;background:#000;}' +
     '#tap{z-index:20;}' +
+    '#remoteWrap.wx-talk{box-shadow:0 0 0 3px #3ddc84,0 0 18px rgba(61,220,132,.55) !important;}' +
+    '.wx-live{box-shadow:0 0 0 3px #3ddc84 !important;}' +
+    '.wx-micbadge{display:none;position:absolute;right:6px;bottom:6px;z-index:3;width:26px;height:26px;border-radius:50%;background:rgba(150,28,28,.85);font-size:13px;line-height:26px;text-align:center;}' +
+    '#remoteWrap.wx-micoff .wx-micbadge{display:block;}' +
+    '.wx-hearbtn{position:absolute;top:6px;right:6px;z-index:3;height:30px;padding:0 8px;border-radius:15px;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:13px;cursor:pointer;opacity:0;transition:opacity .2s;}' +
+    '#remoteWrap:hover .wx-hearbtn{opacity:1;}' +
+    'html.wx-phone .wx-hearbtn,#remoteWrap.wx-camoff .wx-hearbtn{display:none;}' +
+    '.wx-hearpill{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);z-index:41;display:none;border:0;border-radius:100px;padding:14px 24px;font-size:17px;font-weight:700;color:#2a1a06;background:linear-gradient(180deg,var(--lamp-soft),var(--lamp));box-shadow:0 8px 30px rgba(0,0,0,.5);cursor:pointer;}' +
+    '.wx-hearpill.wx-on{display:block;}' +
+    '.wx-hnote{top:auto;bottom:120px;background:rgba(40,60,130,.95);font-size:14px;line-height:1.4;}' +
     '.wx-camsize{position:absolute;top:6px;left:6px;z-index:3;width:30px;height:30px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:15px;line-height:30px;padding:0;cursor:pointer;}' +
     /* ---------- phone layout (phones only; laptops unchanged) ---------- */
     'html.wx-phone .dock{display:none !important;}' +
@@ -1720,6 +1730,7 @@
       tile(callsHidden ? '👀' : '🫥', callsHidden ? 'Show cameras' : 'Hide cameras', function () { clickEl('camsToggleFS'); });
       var selfOn = document.documentElement.classList.contains('wx-selfview');
       tile('🙋', selfOn ? 'Hide my camera' : 'Show my camera', function () { document.documentElement.classList.toggle('wx-selfview', !selfOn); store('wx_selfview', !selfOn); });
+      tile('🔈', 'Can\'t hear ' + partner() + '?', soundCheck);
       tile('⤢', 'Camera size', function () { var cb = document.querySelector('#remoteWrap .wx-camsize'); if (cb) { cb.click(); } });
       tile('📁', 'Another movie', function () { clickEl('file2'); });
       tile('▶️', 'YouTube', function () { clickEl('ytOpenBtn2'); });
@@ -1740,6 +1751,132 @@
       form.parentNode.insertBefore(quick, form);
     }
   }
+  // ================================================================ sound check: who can't hear whom
+  // A green ring on their camera while their voice arrives, a glow on your mic button while it picks
+  // you up, a 🔇 badge when their mic is off, and "Can't hear?" which finds out which side is the
+  // problem and fixes what it can (mic stopped / browser blocked the sound).
+  var snd = { hist: [], peerMic: null, fixAt: 0 };
+  function micState() { var b = $('micBtn'); if (!b) { return 'none'; } if (/No mic/.test(b.textContent)) { return 'none'; } return b.classList.contains('off') ? 'off' : 'on'; }
+  function myAudioTrack() { var s = WT.state.localStream; return s && s.getAudioTracks ? s.getAudioTracks()[0] : null; }
+  function readAudioStats() {
+    var pc = WT.state.pc;
+    if (!pc || !pc.getStats) { return Promise.resolve(null); }
+    return pc.getStats().then(function (r) {
+      var o = { inPk: 0, inLvl: -1, srcLvl: -1 };
+      r.forEach(function (s) {
+        var kind = s.kind || s.mediaType;
+        if (kind !== 'audio') { return; }
+        if (s.type === 'inbound-rtp') { o.inPk += s.packetsReceived || 0; if (typeof s.audioLevel === 'number') { o.inLvl = Math.max(o.inLvl, s.audioLevel); } }
+        if (s.type === 'track' && s.remoteSource && typeof s.audioLevel === 'number') { o.inLvl = Math.max(o.inLvl, s.audioLevel); }
+        if (s.type === 'media-source' && typeof s.audioLevel === 'number') { o.srcLvl = Math.max(o.srcLvl, s.audioLevel); }
+      });
+      return o;
+    }).catch(function () { return null; });
+  }
+  function recentSnd(ms) { var now = Date.now(); return snd.hist.filter(function (x) { return now - x.t < ms; }); }
+  var hearPill = el('button', 'wx-hearpill'); hearPill.type = 'button';
+  stageEl.appendChild(hearPill);
+  function unblockRemote() {
+    var rv = $('remoteVideo'); if (!rv) { return; }
+    rv.muted = false; rv.volume = 1;
+    try { var p = rv.play(); if (p && p.catch) { p.catch(function () {}); } } catch (e) {}
+    var ab = $('audioBar'); if (ab) { ab.classList.add('hidden'); }
+  }
+  hearPill.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+  hearPill.addEventListener('click', function (e) { e.stopPropagation(); unblockRemote(); hearPill.classList.remove('wx-on'); });
+  var hnote = el('div', 'wx-banner wx-hnote'), hnText = el('span', 'wx-btext'), hnClose = el('button', 'wx-ghost', '✕');
+  hnClose.type = 'button'; hnote.appendChild(hnText); hnote.appendChild(hnClose); stageEl.appendChild(hnote);
+  var hnTimer = null;
+  hnClose.addEventListener('click', function (e) { e.stopPropagation(); hnote.classList.remove('wx-on'); });
+  function hearNote(text, ok) {
+    hnText.textContent = text; hnote.classList.toggle('wx-ok', !!ok); hnote.classList.add('wx-on');
+    clearTimeout(hnTimer); hnTimer = setTimeout(function () { hnote.classList.remove('wx-on'); }, 20000);
+  }
+  var talkUntil = 0, liveUntil = 0;
+  setInterval(function () {
+    readAudioStats().then(function (o) {
+      if (!o) { return; }
+      var now = Date.now(), prev = snd.hist.length ? snd.hist[snd.hist.length - 1] : null;
+      o.t = now; o.flow = !!(prev && o.inPk > prev.inPk);
+      snd.hist.push(o); while (snd.hist.length && now - snd.hist[0].t > 20000) { snd.hist.shift(); }
+      if (o.inLvl > 0.02) { talkUntil = now + 450; }
+      if (o.srcLvl > 0.02 && micState() === 'on') { liveUntil = now + 450; }
+      if (remoteWrap) { remoteWrap.classList.toggle('wx-talk', now < talkUntil); }
+      var live = now < liveUntil;
+      ['micBtn', 'micBtnFS'].forEach(function (id) { var b = $(id); if (b) { b.classList.toggle('wx-live', live); } });
+      var mb = document.querySelector('.wx-mbtn[title="Mic"]'); if (mb) { mb.classList.toggle('wx-live', live); }
+      // Their sound is arriving but the browser holds the box paused/muted: one tap fixes it.
+      var rv = $('remoteVideo');
+      if (o.flow && rv && rv.srcObject && (rv.paused || rv.muted)) { hearPill.textContent = '🔊 Tap to hear ' + partner(); hearPill.classList.add('wx-on'); }
+      else if (!rv || (!rv.paused && !rv.muted)) { hearPill.classList.remove('wx-on'); }
+    });
+  }, 500);
+  // Your mic stopped (Bluetooth headset switched, another app took it, the laptop slept): get it back.
+  function fixMic(why) {
+    snd.fixAt = Date.now();
+    var s = WT.state.localStream, pc = WT.state.pc;
+    if (!s || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { return Promise.resolve(false); }
+    var old = myAudioTrack(), wasOn = micState() !== 'off';
+    return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then(function (ns) {
+      var nt = ns.getAudioTracks()[0]; if (!nt) { return false; }
+      nt.enabled = wasOn;
+      var sender = null;
+      if (pc && pc.getSenders) { pc.getSenders().forEach(function (x) { if (!sender && x.track && (x.track === old || x.track.kind === 'audio')) { sender = x; } }); }
+      if (!sender && pc && pc.getTransceivers) { pc.getTransceivers().forEach(function (x) { if (!sender && x.receiver && x.receiver.track && x.receiver.track.kind === 'audio') { sender = x.sender; } }); }
+      if (old) { try { s.removeTrack(old); old.stop(); } catch (e) {} }
+      s.addTrack(nt);
+      if (why) { toast(why); }
+      return sender ? sender.replaceTrack(nt).then(function () { return true; }, function () { return false; }) : false;
+    }).catch(function () { hearNote('Couldn\'t get your mic. Allow it with the 🔒 icon at the left of the address bar, then reload.'); return false; });
+  }
+  setInterval(function () {
+    var t = myAudioTrack();
+    if (t && t.readyState === 'ended' && Date.now() - snd.fixAt > 15000) { fixMic('Your mic stopped · reconnected it'); }
+  }, 2000);
+  // Tell the other side whether your mic is on.
+  var micSent = null;
+  setInterval(function () { var m = micState(); if (m !== micSent) { micSent = m; WT.send({ type: 'wx-mic', state: m }); } }, 800);
+  setInterval(function () { if (micSent !== null) { WT.send({ type: 'wx-mic', state: micSent }); } }, 10000);
+  var micBadge = el('div', 'wx-micbadge', '🔇');
+  if (remoteWrap) { remoteWrap.appendChild(micBadge); }
+  function peerMic(state) {
+    var was = snd.peerMic; snd.peerMic = state;
+    if (remoteWrap) { remoteWrap.classList.toggle('wx-micoff', state !== 'on'); }
+    if (was === 'on' && state === 'off') { toast('🔇 ' + partner() + ' muted their mic'); }
+    if (was === 'off' && state === 'on') { toast('🎙 ' + partner() + '\'s mic is on'); }
+  }
+  // "Can't hear them?"
+  function soundCheck() {
+    unblockRemote();
+    if (!WT.state.pc) { toast('Nobody is in the call yet'); return; }
+    var r = recentSnd(10000);
+    var flow = r.length > 1 && r[r.length - 1].inPk > r[0].inPk;
+    var voice = r.some(function (x) { return x.inLvl > 0.02; });
+    WT.send({ type: 'wx-cant-hear', flow: flow, voice: voice });
+    var who = partner();
+    if (snd.peerMic === 'off') { hearNote('🔇 ' + who + '\'s mic is off. They\'ve been asked to turn it on.'); }
+    else if (snd.peerMic === 'none') { hearNote(who + '\'s browser has no mic. They\'ve been told how to allow it.'); }
+    else if (!flow) { hearNote('No sound is coming from ' + who + '. Reconnecting their mic, try again in a few seconds.'); }
+    else if (voice) { hearNote(who + '\'s voice reaches this device (the green ring on their camera moves when they talk). Turn up the volume, or check which speakers/headphones the sound goes to.', true); }
+    else { hearNote('Sound comes from ' + who + ' but it\'s silent. Their mic is being reconnected; ask them to say something.'); }
+  }
+  if (remoteWrap) {
+    var hearBtn = el('button', 'wx-hearbtn', '🔈?'); hearBtn.type = 'button'; hearBtn.title = 'Can\'t hear them?';
+    hearBtn.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
+    hearBtn.addEventListener('click', function (e) { e.stopPropagation(); soundCheck(); });
+    remoteWrap.appendChild(hearBtn);
+  }
+  function onCantHear(msg) {
+    var m = micState(), who = msg.fromName || partner();
+    var mine = recentSnd(10000).some(function (x) { return x.srcLvl > 0.02; });
+    if (m === 'off') { hearNote('🔇 ' + who + ' can\'t hear you: your mic is off. Tap 🎙 to turn it on.'); return; }
+    if (m === 'none') { hearNote(who + ' can\'t hear you: this browser has no mic. Allow it with the 🔒 icon at the left of the address bar, then reload.'); return; }
+    if (msg.voice) { hearNote(who + ' can\'t hear you, but your voice reaches their device. It\'s their volume or speakers.'); return; }
+    if (!mine) { hearNote(who + ' can\'t hear you and your mic picks up nothing. Reconnecting it… If that doesn\'t help, check the mic chosen in the 🔒 icon by the address bar, or Windows Sound settings → Input.'); }
+    else { hearNote(who + ' can\'t hear you. Reconnecting your mic…'); }
+    fixMic();
+  }
+
   // ================================================================ messages for the features above
   function moreOnMessage(msg) {
     switch (msg.type) {
@@ -1754,6 +1891,12 @@
         peerCamOn = !!msg.on;
         if ($('remoteOff')) { $('remoteOff').classList.toggle('hidden', peerCamOn); }
         layoutCam();
+        break;
+      case 'wx-mic':
+        peerMic(msg.state);
+        break;
+      case 'wx-cant-hear':
+        onCantHear(msg);
         break;
       case 'wx-chat-ack':
         if (msg.id) { (myMsgs[msg.id] = myMsgs[msg.id] || {}).delivered = true; renderReceipt(); }
@@ -1786,12 +1929,13 @@
         break;
       case 'joined':
       case 'peer-joined':
-        quietUntil = Date.now() + 3000; sentOpen = null; myCamSent = null;
+        quietUntil = Date.now() + 3000; sentOpen = null; myCamSent = null; micSent = null;
         setTimeout(function () { sendChatState(true); }, 1200);
         if (brb.me) { setTimeout(function () { WT.send({ type: 'wx-brb', on: true }); }, 1500); }
         break;
       case 'peer-left':
         peerCamOn = null;
+        snd.peerMic = null; if (remoteWrap) { remoteWrap.classList.remove('wx-micoff', 'wx-talk'); }
         peerChat.open = null; peerChat.typingUntil = 0; brb.peer = false; renderBrb(); renderChatStatus();
         break;
     }
