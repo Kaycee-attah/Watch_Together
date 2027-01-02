@@ -9,6 +9,8 @@
 // - Tap anything in the library and it streams from Telegram for both of you (tgsw.js turns Telegram
 //   reads into normal video ranges). Your partner joins the channel with an invite link and signs in with
 //   their own Telegram, so nobody shares a login.
+// - "Add movies" uploads files ahead of time (they show under "Ready to watch", with everything else in the
+//   channel, e.g. Reel's backups), so later you just tap one and watch.
 (function () {
   'use strict';
   var WT = window.WT;
@@ -91,7 +93,7 @@
     (items || []).forEach(function (n) {
       if (!n || !n.key) { return; }
       var o = findItem(n.key);
-      if (!o) { if (!n.gone) { hist.push(n); changed = true; } return; }
+      if (!o) { hist.push(n); changed = true; return; } // hidden ones too: they keep it out of "Ready to watch"
       if ((n.last || 0) > (o.last || 0)) { ['last', 'pos', 'dur', 'with', 'name', 'title', 'gone'].forEach(function (k) { if (n[k] != null) { o[k] = n[k]; } }); changed = true; }
       if (!o.thumb && n.thumb) { o.thumb = n.thumb; changed = true; }
       if (!o.msgId && n.msgId) { o.msgId = n.msgId; changed = true; }
@@ -101,11 +103,12 @@
     return changed;
   }
   function visible() { return hist.filter(function (x) { return !x.gone; }); }
-  function snap(w) {
+  function snap(w, v) {
+    v = v || video;
     try {
-      if (!video.videoWidth) { return null; }
-      var c = document.createElement('canvas'); c.width = w; c.height = Math.round(w * video.videoHeight / video.videoWidth);
-      c.getContext('2d').drawImage(video, 0, 0, c.width, c.height);
+      if (!v.videoWidth) { return null; }
+      var c = document.createElement('canvas'); c.width = w; c.height = Math.round(w * v.videoHeight / v.videoWidth);
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
       return c.toDataURL('image/jpeg', 0.7);
     } catch (e) { return null; }
   }
@@ -230,6 +233,7 @@
     var a = (doc.attributes || []).filter(function (x) { return x.className === 'DocumentAttributeFilename'; })[0];
     return a ? a.fileName : '';
   }
+  function secs(t) { var p = String(t).trim().split(':').map(Number); if (p.some(isNaN)) { return 0; } return p.reduce(function (a, b) { return a * 60 + b; }, 0); }
   function num(v) { return v == null ? 0 : (typeof v === 'number' ? v : Number(v.toString())); }
   function addDoc(m) {
     var doc = m && m.media && m.media.document;
@@ -239,7 +243,8 @@
     if (!VIDEO_EXT.test(name) && !/^video\//.test(doc.mimeType || '')) { return null; }
     var raw = String(m.message || '').split('\n').filter(function (l) { return l.indexOf('🎞 ') === 0; })[0];
     var title = raw ? raw.slice(3).trim() : titleOf(name);
-    var e = { msgId: m.id, doc: doc, name: name || (title + '.mp4'), title: title, size: num(doc.size), mime: doc.mimeType || mimeOf(name) };
+    var dl = String(m.message || '').split('\n').filter(function (l) { return l.indexOf('⏱ ') === 0; })[0];
+    var e = { msgId: m.id, msg: m, doc: doc, name: name || (title + '.mp4'), title: title, size: num(doc.size), mime: doc.mimeType || mimeOf(name), date: (m.date || 0) * 1000, dur: dl ? secs(dl.slice(2)) : 0 };
     tg.docs[m.id] = e; tg.byKey[keyOf(title, e.size)] = e;
     return e;
   }
@@ -247,7 +252,7 @@
     tg.docs = {}; tg.byKey = {};
     var it = tg.client.iterMessages(tg.channel, { limit: 6000 });
     for await (var m of it) { addDoc(m); }
-    tg.listed = true;
+    tg.listed = true; tg.listedAt = Date.now();
     hist.forEach(function (h) { var e = tg.byKey[h.key]; if (e && !h.msgId) { h.msgId = e.msgId; } });
     saveLocal();
   }
@@ -303,6 +308,94 @@
     ups.push(u); render();
     pump();
   }
+  function waiting() { return ups.filter(function (x) { return x.state === 'waiting'; }); }
+  // Upload ahead: pick files now, watch them later.
+  function probe(f) {
+    return new Promise(function (ok) {
+      var v = document.createElement('video'), url = URL.createObjectURL(f), done = false;
+      var fin = function (r) { if (done) { return; } done = true; try { v.removeAttribute('src'); v.load(); } catch (e) {} URL.revokeObjectURL(url); ok(r || {}); };
+      v.muted = true; v.preload = 'auto'; v.playsInline = true;
+      v.addEventListener('loadedmetadata', function () {
+        var d = v.duration;
+        if (!isFinite(d) || !d) { fin({}); return; }
+        v.addEventListener('seeked', function () { setTimeout(function () { fin({ dur: d, thumb: snap(320, v) }); }, 150); }, { once: true });
+        v.currentTime = Math.min(d * 0.1, 300);
+      });
+      v.addEventListener('error', function () { fin({}); });
+      setTimeout(function () { fin({}); }, 12000);
+      v.src = url;
+    });
+  }
+  function addFiles(files) {
+    var added = 0, dup = 0, big = 0;
+    Array.prototype.forEach.call(files || [], function (f) {
+      if (!VIDEO_EXT.test(f.name) && !/^video\//.test(f.type || '')) { return; }
+      var t = titleOf(f.name), k = keyOf(t, f.size);
+      var old = upFor(k);
+      if (tg.byKey[k] || (old && old.state !== 'error')) { dup++; return; }
+      if (old) { ups.splice(ups.indexOf(old), 1); }
+      var u = { key: k, file: f, title: t, pct: 0, state: f.size > MAX_BYTES ? 'toobig' : 'waiting', ahead: true, added: Date.now() };
+      if (u.state === 'toobig') { big++; } else { added++; }
+      ups.push(u);
+    });
+    var bits = [];
+    if (added) { bits.push(added === 1 ? 'Saving 1 video to Telegram.' : 'Saving ' + added + ' videos to Telegram, one at a time.'); }
+    if (dup) { bits.push(dup === 1 ? '1 is already in your library.' : dup + ' are already in your library.'); }
+    if (big) { bits.push(big + ' over 2 GB can\'t go to Telegram (no Premium).'); }
+    if (added) { bits.push('Keep this tab open until it\'s done.'); }
+    libMsg(bits.join(' ') || 'Pick video files (MP4 works everywhere, MKV not on iPhone).');
+    render(); pump(); wake();
+  }
+  // Keep the screen (and so the upload) awake while videos are waiting.
+  var wakeLock = null;
+  async function wake() {
+    var need = !!upNow || waiting().length > 0;
+    try {
+      if (need && !wakeLock && navigator.wakeLock && document.visibilityState === 'visible') { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', function () { wakeLock = null; }); }
+      else if (!need && wakeLock) { var w = wakeLock; wakeLock = null; await w.release(); }
+    } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { wake(); } });
+  var addInp = el('input'); addInp.type = 'file'; addInp.multiple = true; addInp.accept = 'video/*,.mkv,.mp4,.m4v,.webm,.mov,.avi,.ts'; addInp.style.display = 'none';
+  document.body.appendChild(addInp);
+  addInp.addEventListener('change', function () { var fs = Array.prototype.slice.call(addInp.files || []); addInp.value = ''; addFiles(fs); });
+  // Everything in the channel that isn't in your history yet (added ahead, Reel's backups) plus uploads in progress.
+  var thumbs = {}, thumbQ = [], thumbBusy = false;
+  function readyItems() {
+    var inHist = {}; hist.forEach(function (h) { inHist[h.key] = true; });
+    var out = [], seen = {};
+    ups.forEach(function (u) {
+      if (!u.ahead || u.state === 'saved' || inHist[u.key]) { return; }
+      seen[u.key] = true;
+      out.push({ key: u.key, title: u.title, name: u.file.name, size: u.file.size, up: u, thumb: u.meta && u.meta.thumb, dur: u.meta && u.meta.dur, date: u.added });
+    });
+    Object.keys(tg.docs).forEach(function (id) {
+      var e = tg.docs[id], k = keyOf(e.title, e.size);
+      if (inHist[k] || seen[k]) { return; }
+      seen[k] = true;
+      out.push({ key: k, title: e.title, name: e.name, size: e.size, msgId: e.msgId, doc: e, thumb: thumbs[e.msgId], dur: e.dur, date: e.date });
+    });
+    out.sort(function (a, b) { return (b.date || 0) - (a.date || 0); });
+    return out;
+  }
+  function wantThumb(e) {
+    if (!e || thumbs[e.msgId] !== undefined || !e.doc.thumbs || !e.doc.thumbs.length) { return; }
+    thumbs[e.msgId] = null; thumbQ.push(e); pumpThumbs();
+  }
+  async function pumpThumbs() {
+    if (thumbBusy) { return; }
+    thumbBusy = true;
+    while (thumbQ.length && tg.state === 'ready') {
+      var e = thumbQ.shift();
+      try {
+        var ts = e.doc.thumbs.filter(function (t) { return t.className === 'PhotoSize' || t.className === 'PhotoSizeProgressive'; });
+        var buf = await tg.client.downloadMedia(e.msg, { thumb: ts.length ? ts[ts.length - 1] : 0 });
+        if (buf && buf.length && buf.length < 400000) { thumbs[e.msgId] = URL.createObjectURL(new Blob([buf], { type: 'image/jpeg' })); if (libOpen) { render(); } }
+      } catch (err) {}
+    }
+    thumbBusy = false;
+  }
+  function size(b) { return b >= 1073741824 ? (b / 1073741824).toFixed(1) + ' GB' : Math.round(b / MB) + ' MB'; }
   function upFor(key) { for (var i = 0; i < ups.length; i++) { if (ups[i].key === key) { return ups[i]; } } return null; }
   async function callBusy() {
     try {
@@ -317,8 +410,8 @@
     var u = ups.filter(function (x) { return x.state === 'waiting'; })[0];
     if (!u) { return; }
     upNow = u;
-    try { await upload(u); } catch (e) { u.state = 'error'; u.err = errText(e); }
-    upNow = null; render();
+    try { if (u.ahead && !u.meta) { u.meta = await probe(u.file); render(); } await upload(u); } catch (e) { u.state = 'error'; u.err = errText(e); }
+    upNow = null; render(); wake();
     if (u.state === 'error') { setTimeout(function () { if (u.state === 'error') { u.state = 'waiting'; pump(); } }, 60000); }
     pump();
   }
@@ -357,12 +450,12 @@
       u.pct = 100; u.state = 'finishing'; render();
       // Finish: the post, with a thumbnail and Reel's caption.
       var thumb;
-      if (cur && cur.key === u.key) {
-        var d = snap(320);
+      if (cur && cur.key === u.key) { var d = snap(320); } else if (u.meta) { d = u.meta.thumb; }
+      {
         if (d) { try { var tb = Gram.Buffer.from(d.split(',')[1], 'base64'); thumb = await tg.client.uploadFile({ file: new Gram.CustomFile('thumb.jpg', tb.length, '', tb), workers: 1 }); } catch (e) {} }
       }
       var it = findItem(u.key);
-      var dur = (cur && cur.key === u.key && isFinite(video.duration)) ? video.duration : (it && it.dur) || 0;
+      var dur = (cur && cur.key === u.key && isFinite(video.duration)) ? video.duration : (it && it.dur) || (u.meta && u.meta.dur) || 0;
       var media = new A.InputMediaUploadedDocument({
         file: new A.InputFileBig({ id: fid, parts: parts, name: f.name }),
         thumb: thumb, mimeType: mimeOf(f.name, f.type), forceFile: true,
@@ -374,6 +467,8 @@
         var e = m ? addDoc(m) : null;
         localStorage.removeItem('wt_up_' + u.key);
         u.state = 'saved';
+        if (e && u.meta && u.meta.thumb) { thumbs[e.msgId] = u.meta.thumb; }
+        if (e) { WT.send({ type: 'wx-lib-added', msgId: e.msgId }); }
         if (e) {
           if (it) { it.msgId = e.msgId; saveLocal(); WT.send({ type: 'wx-lib-item', item: it }); saveRemoteSoon(3000); }
           if (cur && cur.key === u.key) { cur.msgId = e.msgId; }
@@ -389,7 +484,7 @@
     throw new Error('Upload didn\'t finish');
   }
   window.addEventListener('beforeunload', function (e) {
-    if (upNow && upNow.state === 'uploading') { e.preventDefault(); e.returnValue = 'A movie is still being saved to Telegram. It will continue next time you open it.'; }
+    if ((upNow && upNow.state === 'uploading') || waiting().length) { e.preventDefault(); e.returnValue = 'A movie is still being saved to Telegram. It will continue next time you open it.'; }
   });
 
   // ------------------------------------------------------------------ streaming from Telegram
@@ -500,6 +595,7 @@
 
   // ------------------------------------------------------------------ opening something from the library
   async function openItem(it) {
+    if (it.up && it.up.state !== 'saved') { libMsg(it.up.state === 'toobig' ? 'That one is over 2 GB, so Telegram won\'t take it without Premium.' : pretty(it.title) + ' is still being saved (' + it.up.pct + '%). It\'s ready to watch when that finishes.'); return; }
     var e = tg.byKey[it.key] || (it.msgId && tg.state === 'ready' && tg.channel ? await docFor(it.msgId).catch(function () { return null; }) : null);
     if (e && tg.state === 'ready') {
       try { await stream(e, it.pos || 0, true); } catch (err) { libMsg(errText(err)); }
@@ -536,6 +632,7 @@
       case 'peer-joined': present = true; setTimeout(sendHist, 1500); break;
       case 'peer-left': present = false; break;
       case 'wx-lib-hist': present = true; merge(msg.items); break;
+      case 'wx-lib-added': if (msg.msgId && tg.state === 'ready' && tg.channel) { docFor(msg.msgId).then(function (e) { if (e) { render(); } }, function () {}); } break;
       case 'wx-lib-item': present = true; if (msg.item) { merge([msg.item]); saveRemoteSoon(180000); } break;
       case 'wx-lib-open': partnerOpened(msg); break;
       case 'wx-lib-invite':
@@ -575,6 +672,8 @@
     '.wtl-badge{position:absolute;top:6px;left:6px;padding:3px 8px;border-radius:100px;font-size:11px;background:rgba(0,0,0,.65);color:#fff;}' +
     '.wtl-del{position:absolute;top:6px;right:6px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;font-size:12px;cursor:pointer;opacity:0;}' +
     '.wtl-card:hover .wtl-del{opacity:1;} html.wx-phone .wtl-del{opacity:.8;}' +
+    '.wtl-h{margin:16px 2px 8px;font-size:15px;font-weight:600;color:var(--muted,#9c93ab);}' +
+    '.wtl-in input.wtl-q{display:block;width:100%;box-sizing:border-box;margin:0 0 4px;}' +
     '.wtl-empty{padding:30px 10px;text-align:center;color:var(--muted,#9c93ab);}' +
     '.wtl-note{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:190;display:none;align-items:center;gap:10px;max-width:min(560px,92vw);padding:11px 12px 11px 16px;border-radius:14px;background:rgba(40,60,130,.96);color:#fff;font-size:14px;line-height:1.4;box-shadow:0 8px 30px rgba(0,0,0,.5);}' +
     '.wtl-note.wtl-on{display:flex;} .wtl-note button{border:0;border-radius:100px;padding:7px 12px;font:inherit;font-size:13px;font-weight:600;background:#fff;color:#1d2a5a;cursor:pointer;white-space:nowrap;} .wtl-note button.wtl-nx{background:transparent;color:#fff;padding:7px 6px;}' +
@@ -586,10 +685,11 @@
   var lib = el('div', 'wtl'), libIn = el('div', 'wtl-in');
   lib.appendChild(libIn); document.body.appendChild(lib);
   lib.addEventListener('click', function (e) { if (e.target === lib) { closeLib(); } });
-  var libOpen = false, libNote = '';
+  var libOpen = false, libNote = '', libQ = '';
   function openLib() {
     libOpen = true; libNote = ''; lib.classList.add('wtl-on'); render();
     if (tg.state === 'off' || tg.state === 'error') { boot(true); }
+    else if (tg.state === 'ready' && tg.channel && tg.listed && Date.now() - (tg.listedAt || 0) > 120000) { listChannel().then(render, function () {}); }
   }
   function closeLib() { libOpen = false; lib.classList.remove('wtl-on'); if (tg.asker) { tg.asker.no(new Error('cancelled')); tg.asker = null; } }
   function libMsg(t) { libNote = t; render(); if (!libOpen) { toast(t); } }
@@ -646,9 +746,12 @@
         box.appendChild(r4);
       } else if (tg.canPost) {
         var u = upNow || ups.filter(function (x) { return x.state === 'waiting'; })[0];
-        var line = u ? ('Saving ' + pretty(u.title) + ' to Telegram · ' + u.pct + '%' + (ups.length > 1 ? ' (' + ups.filter(function (x) { return x.state === 'waiting'; }).length + ' waiting)' : '')) : 'Movies you watch together are saved to "' + CHANNEL + '" while you watch.';
+        var nw = waiting().filter(function (x) { return x !== u; }).length;
+        var line = u ? ('Saving ' + pretty(u.title) + ' to Telegram · ' + u.pct + '%' + (nw ? ' (' + nw + ' more waiting)' : '') + (ups.some(function (x) { return x.ahead && (x.state === 'waiting' || x.state === 'uploading'); }) ? '. Keep this tab open.' : '')) : 'Movies you watch together are saved to "' + CHANNEL + '" while you watch. Add more ahead of time and they\'ll be ready to tap.';
         box.appendChild(el('div', 'wtl-muted', line));
-        if (present) { var r5 = el('div', 'wtl-row'); r5.appendChild(btn('Invite ' + partner() + ' to the library', invitePartner, true)); box.appendChild(r5); }
+        var r5 = el('div', 'wtl-row'); r5.appendChild(btn('＋ Add movies', function () { addInp.click(); }));
+        if (present) { r5.appendChild(btn('Invite ' + partner() + ' to the library', invitePartner, true)); }
+        box.appendChild(r5);
       } else {
         box.appendChild(el('div', 'wtl-muted', 'Streaming from your shared "' + CHANNEL + '".'));
       }
@@ -662,6 +765,7 @@
     if (u && u.state === 'toobig') { return 'Over 2 GB · not in Telegram'; }
     if (u && (u.state === 'uploading' || u.state === 'finishing')) { return '↑ Saving ' + u.pct + '%'; }
     if (u && u.state === 'waiting') { return '↑ Waiting to save'; }
+    if (u && u.state === 'error') { return '⚠ Retrying soon'; }
     if (tg.byKey[it.key] || it.msgId) { return '☁ In Telegram'; }
     return '';
   }
@@ -680,8 +784,49 @@
     var x = el('button', 'wtl-x', '✕'); x.type = 'button'; x.addEventListener('click', closeLib); head.appendChild(x);
     libIn.appendChild(head);
     libIn.appendChild(acctBox());
-    var items = visible();
-    if (!items.length) { libIn.appendChild(el('div', 'wtl-empty', 'Nothing here yet. Movies and episodes you watch together show up here.')); return; }
+    var items = visible(), ready = readyItems();
+    if (!items.length && !ready.length) { libIn.appendChild(el('div', 'wtl-empty', 'Nothing here yet. Movies and episodes you watch together show up here' + (tg.canPost ? ', and so does anything you add ahead with "＋ Add movies".' : '.'))); return; }
+    var many = items.length + ready.length > 12;
+    if (many) {
+      var q = el('input', 'wtl-q'); q.type = 'search'; q.placeholder = 'Search the library'; q.value = libQ;
+      q.addEventListener('input', function () { libQ = q.value; var pos = q.selectionStart; render(); var n = libIn.querySelector('.wtl-q'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) {} } });
+      libIn.appendChild(q);
+    }
+    var match = function (it) { if (!many || !libQ.trim()) { return true; } var h = (pretty(it.title || '') + ' ' + (it.title || '')).toLowerCase(); return libQ.toLowerCase().split(/\s+/).filter(Boolean).every(function (w) { return h.indexOf(w) >= 0; }); };
+    items = items.filter(match); ready = ready.filter(match);
+    if (items.length) { if (ready.length) { libIn.appendChild(el('h3', 'wtl-h', 'Watched together')); } libIn.appendChild(histGrid(items)); }
+    if (ready.length) { libIn.appendChild(el('h3', 'wtl-h', 'Ready to watch')); libIn.appendChild(readyGrid(ready)); }
+    if (many && !items.length && !ready.length) { libIn.appendChild(el('div', 'wtl-empty', 'Nothing matches "' + libQ + '".')); }
+  }
+  function readyGrid(list) {
+    var grid = el('div', 'wtl-grid');
+    list.slice(0, 400).forEach(function (it) {
+      if (it.doc && !it.thumb) { wantThumb(it.doc); }
+      var c = el('button', 'wtl-card wtl-ready'); c.type = 'button';
+      var pic = el('div', 'wtl-pic');
+      if (it.thumb) { pic.style.backgroundImage = 'url("' + it.thumb + '")'; } else { pic.textContent = episodeOf(it.title || '') ? '📺' : '🎬'; }
+      var b = it.up ? badgeFor(it) : ''; if (b) { pic.appendChild(el('span', 'wtl-badge', b)); }
+      if (it.up && it.up.state !== 'toobig') { var bar = el('div', 'wtl-bar'), fill = el('i'); fill.style.width = it.up.pct + '%'; bar.appendChild(fill); pic.appendChild(bar); }
+      if (it.up ? it.up.state !== 'uploading' && it.up.state !== 'finishing' : true) {
+        var del = el('span', 'wtl-del', '✕'); del.title = it.up ? 'Don\'t save this one' : 'Hide from the library';
+        del.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (it.up) { ups.splice(ups.indexOf(it.up), 1); render(); wake(); return; }
+          if (!confirm('Hide ' + pretty(it.title) + ' from the library? (The file stays in Telegram.)')) { return; }
+          var h = { key: it.key, title: it.title, name: it.name, size: it.size, msgId: it.msgId, first: Date.now(), last: Date.now(), gone: true };
+          hist.push(h); saveLocal(); render(); WT.send({ type: 'wx-lib-item', item: h }); saveRemoteSoon(3000);
+        });
+        pic.appendChild(del);
+      }
+      c.appendChild(pic);
+      c.appendChild(el('div', 'wtl-t', pretty(it.title || it.name || '')));
+      c.appendChild(el('div', 'wtl-s', [it.dur ? fmt(it.dur) : '', it.size ? size(it.size) : '', it.up ? '' : (it.date ? 'added ' + when(it.date) : '')].filter(Boolean).join(' · ')));
+      c.addEventListener('click', function () { openItem(it); });
+      grid.appendChild(c);
+    });
+    return grid;
+  }
+  function histGrid(items) {
     var grid = el('div', 'wtl-grid');
     items.forEach(function (it) {
       var c = el('button', 'wtl-card'); c.type = 'button';
@@ -703,7 +848,7 @@
       c.addEventListener('click', function () { openItem(it); });
       grid.appendChild(c);
     });
-    libIn.appendChild(grid);
+    return grid;
   }
 
   // Buttons: dock (laptop), the "Load something" screen, and the phone ⋯ sheet (extras.js adds it).
