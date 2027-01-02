@@ -897,6 +897,7 @@ const PAGE = `<!DOCTYPE html>
 
   function handle(msg) {
     if (window.WTX && window.WTX.onMessage) { try { window.WTX.onMessage(msg); } catch (e) {} }
+    try { window.dispatchEvent(new CustomEvent('wt-msg', { detail: msg })); } catch (e) {}
     // Learn the partner's real name from whichever message tells us first,
     // so "Partner" only ever shows before we actually know who they are.
     if (msg.fromName && msg.fromName !== state.peerName) {
@@ -1279,18 +1280,21 @@ const PAGE = `<!DOCTYPE html>
     $('ytPlayer').classList.add('hidden');
   }
 
+  function openSource(url, name) {
+    switchToNativeVideo();
+    if (video.src && video.src.indexOf('blob:') === 0) { URL.revokeObjectURL(video.src); }
+    state.myDuration = null;
+    $('warnBar').classList.add('hidden');
+    video.src = url;
+    $('empty').classList.add('hidden');
+    showTitleCard(name);
+    // Our partner may already be mid-movie; ask them where we should be.
+    send({ type: 'request-sync' });
+  }
   function onPick(e) {
     var f = e.target.files && e.target.files[0];
     if (!f) return;
-    switchToNativeVideo();
-    if (video.src) { URL.revokeObjectURL(video.src); }
-    state.myDuration = null;
-    $('warnBar').classList.add('hidden');
-    video.src = URL.createObjectURL(f);
-    $('empty').classList.add('hidden');
-    showTitleCard(f.name);
-    // Our partner may already be mid-movie; ask them where we should be.
-    send({ type: 'request-sync' });
+    openSource(URL.createObjectURL(f), f.name);
   }
   $('file').addEventListener('change', onPick);
   $('file2').addEventListener('change', onPick);
@@ -1979,7 +1983,13 @@ const PAGE = `<!DOCTYPE html>
     send: send,
     state: state,
     stage: stageEl,
-    sendControl: sendControl
+    sendControl: sendControl,
+    // Play something that isn't a picked file (a movie streamed from the Telegram library). 'file' is
+    // a File-like {name, size, type, slice()} so the extras (subtitles, resume) treat it like one.
+    openSource: function (url, file) {
+      openSource(url, file.name);
+      try { window.dispatchEvent(new CustomEvent('wt-open', { detail: { file: file } })); } catch (e) {}
+    }
   };
 
   // ===================================================================
@@ -1999,6 +2009,7 @@ const PAGE = `<!DOCTYPE html>
 })();
 </script>
 <script src="/extras.js" defer></script>
+<script src="/tg-web.js" defer></script>
 </body>
 </html>`;
 
@@ -2120,6 +2131,20 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
       res.end(data);
     });
+  } else if (path === '/tg-web.js' || path === '/tgsw.js' || path === '/gram.js') {
+    // Telegram library: tg-web.js (the feature), tgsw.js (streams movies to the player), gram.js
+    // (the Telegram client library, bundled). No keys in any of them.
+    fs.readFile(nodePath.join(__dirname, path.slice(1)), (err, data) => {
+      if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found'); return; }
+      const h = { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': path === '/gram.js' ? 'public, max-age=86400' : 'no-cache' };
+      if (path === '/tgsw.js') { h['Service-Worker-Allowed'] = '/'; }
+      res.writeHead(200, h);
+      res.end(data);
+    });
+  } else if (path === '/wx/tg/config') {
+    // The Cloudflare relay answers this with the Telegram app id (Pages secrets); Render has none.
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end('{"ok":false}');
   } else if (path === '/wx/subs/search' || path === '/wx/subs/get') {
     // Subtitle look-up for extras.js. OpenSubtitles blocks browsers (CORS), so the
     // page asks us and we pass the request on. The key comes from the visitor's own

@@ -661,6 +661,7 @@
     video.addEventListener('loadedmetadata', function once() { video.removeEventListener('loadedmetadata', once); offerResume(); });
   }
   ['file', 'file2'].forEach(function (id) { var i = $(id); if (i) { i.addEventListener('change', onFile); } });
+  window.addEventListener('wt-open', function (e) { if (e.detail && e.detail.file) { onFile({ target: { files: [e.detail.file] } }); } });
 
   // ---------------------------------------------------------------- connection alert (works in fullscreen)
   // Both of you send a tiny "still here" every 2 s. If your partner's stop arriving (their wifi
@@ -1724,6 +1725,7 @@
         t.addEventListener('click', function () { openSheet(false); fn(); });
         grid.appendChild(t);
       };
+      if (window.WTL) { tile('📚', 'Our library', function () { window.WTL.open(); }); }
       tile('🎬', 'Subtitles & speed', function () { openPanel(true); });
       tile('☕', brb.me ? 'I\'m back' : 'Be right back', function () { setBrb(!brb.me); });
       var callsHidden = $('calls') && $('calls').classList.contains('hidden');

@@ -36,6 +36,15 @@ export default {
       return fetch(target, { method: 'GET', headers: h })
     }
 
+    // Telegram library: the app id/hash (from my.telegram.org) live only in this Pages project's
+    // secrets (TG_API_ID, TG_API_HASH). They identify the app, not an account: signing in still
+    // needs the code Telegram sends to your phone.
+    if (url.pathname === '/wx/tg/config') {
+      const ok = !!(env.TG_API_ID && env.TG_API_HASH)
+      const body = ok ? { ok: true, apiId: Number(env.TG_API_ID), apiHash: env.TG_API_HASH } : { ok: false }
+      return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
+    }
+
     // WebSocket: hand the upgrade straight through; Cloudflare pipes both ways.
     if ((request.headers.get('upgrade') || '').toLowerCase() === 'websocket') {
       return fetch(new Request(target, request))
